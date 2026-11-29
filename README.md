@@ -50,8 +50,19 @@ npm run typecheck      # TypeScript 검사
 
 ## 배포
 
-`main` 브랜치에 푸시하면 GitHub Actions(`Deploy to GitHub Pages`)가 `npm ci` → `npm run build` 후 Pages로 배포합니다.
-저장소 **Settings → Pages → Build and deployment → Source** 는 **GitHub Actions** 로 설정되어 있어야 합니다.
+현재 이 저장소의 Pages 는 **`gh-pages` 브랜치(빌드 산출물)** 를 소스로 배포됩니다.
+(Settings → Pages → Build and deployment → Source: *Deploy from a branch* → `gh-pages` / `/(root)`)
 
-빌드에 박히는 프록시 주소는 **Settings → Secrets and variables → Actions → Variables** 의 `VITE_PROXY_URL` 값을 따르고,
-없으면 워크플로 기본값(`https://youth-startup-proxy.incheon-airport-helper.workers.dev`)을 씁니다.
+```bash
+# 소스 수정 후 배포
+npm ci && VITE_PROXY_URL=https://youth-startup-proxy.incheon-airport-helper.workers.dev npm run build
+# dist/ 내용을 gh-pages 브랜치에 올린다(예: 별도 체크아웃 폴더에서)
+```
+
+`.github/workflows/deploy.yml` 은 GitHub Actions 방식(`Deploy to GitHub Pages`) 자동 배포용이며,
+저장소에 Push 하려면 Pickle GitHub App 에 `Workflows: Read and write` 권한이 필요합니다.
+그 권한을 허용한 뒤 이 워크플로를 올리고 Pages Source 를 *GitHub Actions* 로 바꾸면,
+이후로는 `main` 에 푸시만 하면 자동으로 빌드·배포됩니다.
+
+빌드에 박히는 프록시 주소는 워크플로 기본값(`https://youth-startup-proxy.incheon-airport-helper.workers.dev`)을 쓰거나,
+**Settings → Secrets and variables → Actions → Variables** 의 `VITE_PROXY_URL` 로 바꿀 수 있습니다.
