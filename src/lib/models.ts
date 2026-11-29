@@ -218,8 +218,27 @@ const noteFromPeriod = (period = ''): string => {
 }
 
 export const todayISO = () => {
+  // 공고는 한국 시간 기준. 기기·서버 시간대가 달라도 KST 날짜를 쓴다.
+  try {
+    const formatted = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+    if (/^\d{4}-\d{2}-\d{2}$/.test(formatted)) return formatted
+  } catch {
+    /* Intl 미지원 환경은 아래 로컬 날짜로 */
+  }
   const now = new Date()
   return `${now.getFullYear()}-${pad2(String(now.getMonth() + 1))}-${pad2(String(now.getDate()))}`
+}
+
+/**
+ * 마감일까지 남은 일수(순수 날짜 차이, KST 기준).
+ * 시각을 섞으면 오늘 마감이 D-1 로 밀리므로 자정끼리 뺀다.
+ * → 오늘 마감 = 0(D-Day), 내일 마감 = 1(D-1), 이미 지난 날짜 = 음수.
+ */
+export const daysUntil = (deadline: string, today = todayISO()): number => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(deadline)) return Number.POSITIVE_INFINITY
+  const [year, month, day] = deadline.split('-').map(Number)
+  const [ty, tm, td] = today.split('-').map(Number)
+  return Math.round((Date.UTC(year, month - 1, day) - Date.UTC(ty, tm - 1, td)) / 86400000)
 }
 
 type StatusInput = { period?: string; endDate?: string; apiClosed?: boolean }
@@ -271,14 +290,46 @@ const categoryFromText = (value = '') => {
 
 /**
  * 지원 성격(무엇을 주는 공고인지) 분류.
- * 분야(category)와 달리 금액·공간·교육·행사 중 어느 쪽 지원인지 한눈에 보이게 한다.
+ * 제목에 있는 키워드를 3점, 본문 키워드를 1점으로 보고 가장 높은 성격을 고른다.
+ * 예) 본문에 "입주기업 대상 멘토링"이 있어도 제목이 "멘토링 지원사업"이면 교육/멘토링으로 분류한다.
+ * 동점이면 아래 배열 순서(융자 → 교육/멘토링 → 공간 입주 → 행사 → 사업화)가 우선이다.
  */
-const supportTypeFromText = (value = '', category = ''): SupportType => {
-  if (/융자|대출|보증|이자\s*지원|이차\s*보전|정책\s*자금|신용\s*보증|저리|상환|자금\s*융통/.test(value)) return '융자/대출'
-  if (/입주|입점|보육실|오피스|창업\s*공간|공간\s*지원|센터\s*입주|임대료|임차료|임대\s*보증금|사무실/.test(value)) return '공간 입주'
-  if (/행사|박람회|전시회|네트워크|포럼|데모데이|경진대회|공모전|컨퍼런스|설명회|워크숍|교류회|페스타|밋업|데모\s*데이/.test(value)) return '행사/네트워크'
-  if (/교육|멘토링|컨설팅|아카데미|캠프|강좌|연수|역량|코칭|상담회|교육생|스쿨|아카데미/.test(value)) return '교육/멘토링'
-  if (/사업화|시제품|마케팅|판로|홍보|수출|브랜딩|디자인|특허|지원금|보조금|사업비|R&D|연구개발|바우처|제작|고도화|실증/.test(value)) return '사업화 자금'
+const SUPPORT_RULES: { type: SupportType; title: RegExp; body: RegExp }[] = [
+  {
+    type: '융자/대출',
+    title: /융자|대출|보증|이자\s*지원|이차\s*보전|정책\s*자금|신용\s*보증|저리|상환/,
+    body: /융자|대출|보증|이자\s*지원|이차\s*보전|정책\s*자금|신용\s*보증|저리|상환|자금\s*융통/,
+  },
+  {
+    type: '교육/멘토링',
+    title: /교육|멘토링|멘토|컨설팅|아카데미|캠프|강좌|연수|역량\s*강화|코칭|스쿨|클래스|세미나|특강|실무\s*과정/,
+    body: /교육|멘토링|멘토|컨설팅|아카데미|캠프|강좌|연수|역량|코칭|상담회|교육생|스쿨|클래스|세미나|특강/,
+  },
+  {
+    type: '공간 입주',
+    title: /입주|입점|보육실|오피스|창업\s*공간|공간\s*지원|임대료|임차료|사무실|스튜디오|보육센터/,
+    body: /입주|입점|보육실|오피스|창업\s*공간|공간\s*지원|센터\s*입주|임대료|임차료|임대\s*보증금|사무실/,
+  },
+  {
+    type: '행사/네트워크',
+    title: /행사|박람회|전시회|네트워크|포럼|데모데이|경진대회|공모전|컨퍼런스|설명회|워크숍|교류회|페스타|밋업/,
+    body: /행사|박람회|전시회|네트워크|포럼|데모데이|경진대회|공모전|컨퍼런스|설명회|워크숍|교류회|페스타|밋업|데모\s*데이/,
+  },
+  {
+    type: '사업화 자금',
+    title: /사업화|시제품|마케팅|판로|홍보|수출|브랜딩|디자인|특허|지원금|보조금|사업비|R&D|연구개발|바우처|제작|고도화|실증/,
+    body: /사업화|시제품|마케팅|판로|홍보|수출|브랜딩|디자인|특허|지원금|보조금|사업비|R&D|연구개발|바우처|제작|고도화|실증/,
+  },
+]
+
+const supportTypeFromText = ({ text = '', title = '', category = '' }: { text?: string; title?: string; category?: string }): SupportType => {
+  const head = title || text.slice(0, 120)
+  let best: { type: SupportType; score: number } | null = null
+  for (const rule of SUPPORT_RULES) {
+    const score = (rule.title.test(head) ? 3 : 0) + (rule.body.test(text) ? 1 : 0)
+    if (score > 0 && (!best || score > best.score)) best = { type: rule.type, score }
+  }
+  if (best) return best.type
   if (category === '자금·금융') return '사업화 자금'
   if (category === '교육·멘토링') return '교육/멘토링'
   if (category === '공간') return '공간 입주'
@@ -339,7 +390,7 @@ export const mapBusiness = (row: Record<string, string>): Notice => {
     regionTags: region.regionTags,
     nationwide: region.nationwide,
     category,
-    supportType: supportTypeFromText(`${title} ${hashTags} ${row.trgetNm || ''} ${body.slice(0, 500)}`, category),
+    supportType: supportTypeFromText({ text: `${title} ${hashTags} ${row.trgetNm || ''} ${body.slice(0, 500)}`, title, category }),
     target,
     benefit: summaryFromText(body),
     preferred: row.excInsttNm ? `수행기관: ${row.excInsttNm}` : '세부 공고문 확인',
@@ -397,7 +448,7 @@ export const mapKstartup = (row: Record<string, string>): Notice => {
     regionTags: region.regionTags,
     nationwide: region.nationwide,
     category,
-    supportType: supportTypeFromText(`${row.supt_biz_clsfc || ''} ${title} ${target} ${body.slice(0, 500)}`, category),
+    supportType: supportTypeFromText({ text: `${row.supt_biz_clsfc || ''} ${title} ${target} ${body.slice(0, 500)}`, title, category }),
     target,
     benefit: summaryFromText(body),
     preferred: [row.biz_trgt_age, row.biz_enyy, row.prfn_matr].filter(Boolean).join(' · ') || '세부 공고문 확인',

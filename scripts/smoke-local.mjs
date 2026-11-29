@@ -10,7 +10,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { build } from 'esbuild'
 
@@ -30,6 +30,18 @@ await build({
     'import.meta.env.VITE_PROXY_URL': '""',
   },
   outfile: bundlePath,
+  logLevel: 'silent',
+})
+
+// 라이브러리 단위 검증용 번들 (분할 재시도·지원 성격 분류·날짜 계산)
+const libPath = path.join(root, '.cache', 'lib-bundle.mjs')
+await build({
+  stdin: { contents: "export * from './src/lib/models'\nexport * from './src/lib/api'", resolveDir: root, loader: 'ts' },
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  define: { 'import.meta.env.BASE_URL': '"./"', 'import.meta.env.VITE_PROXY_URL': '""' },
+  outfile: libPath,
   logLevel: 'silent',
 })
 
@@ -224,6 +236,45 @@ const setInput = (win, selector, value) => {
   typeSearch('')
   await sleep(400)
 
+  /* 1-7b-2. D-day: KST 날짜 차이로 오늘 마감은 D-Day, 내일 마감은 D-1 */
+  const kstToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+  const expectedDday = (deadline) => {
+    const [year, month, day] = deadline.split('-').map(Number)
+    const [ty, tm, td] = kstToday.split('-').map(Number)
+    const diff = Math.round((Date.UTC(year, month - 1, day) - Date.UTC(ty, tm - 1, td)) / 86400000)
+    return diff <= 0 ? 'D-Day' : `D-${diff}`
+  }
+  const deadlineRows = [...doc.querySelectorAll('.notice-card .deadline')].map((node) => ({ deadline: node.dataset.deadline || '', label: node.textContent.trim() }))
+  const ddayRows = deadlineRows.filter((row) => /^D/.test(row.label))
+  const mismatched = ddayRows.filter((row) => !row.deadline || expectedDday(row.deadline) !== row.label)
+  check('D-day: 표시가 마감일·KST 날짜 차이와 일치', ddayRows.length >= 2 && mismatched.length === 0, mismatched.slice(0, 3).map((row) => `${row.deadline}→${row.label}`).join(' / ') || ddayRows.slice(0, 4).map((row) => `${row.deadline}→${row.label}`).join(', '))
+  const tomorrowRows = deadlineRows.filter((row) => expectedDday(row.deadline) === 'D-1')
+  check('D-day: 내일 마감은 D-1 (D-2 아님)', tomorrowRows.length === 0 || tomorrowRows.every((row) => row.label === 'D-1'), tomorrowRows.map((row) => `${row.deadline}→${row.label}`).slice(0, 3).join(', '))
+
+  /* 1-7b-3. 탭별 검색어 분리 — 공고 검색어가 창업공간 탭으로 넘어가지 않음 */
+  typeSearch('사관학교')
+  await sleep(400)
+  const spaceTabForQuery = [...doc.querySelectorAll('.nav-button')].find((b) => b.textContent.includes('창업공간'))
+  spaceTabForQuery?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  await sleep(500)
+  const spaceSearchValue = doc.querySelector('.space-search')?.value ?? ''
+  check('검색어: 창업공간 탭 검색어는 공고 검색어와 별도', spaceSearchValue === '', `창업공간 검색어="${spaceSearchValue}"`)
+  check('검색어: 공고 검색어 때문에 창업공간 결과가 비지 않음', doc.querySelectorAll('.space-card').length > 0, `${doc.querySelectorAll('.space-card').length}곳`)
+  setInput(window, '.space-search', '양주')
+  await sleep(400)
+  const spaceFiltered = [...doc.querySelectorAll('.space-card')].map((node) => node.textContent)
+  check('검색어: 창업공간 검색어로는 창업공간만 필터', spaceFiltered.length > 0 && spaceFiltered.every((text) => text.includes('양주')), `${spaceFiltered.length}곳`)
+  setInput(window, '.space-search', '')
+  await sleep(400)
+  const noticeTabForQuery = [...doc.querySelectorAll('.nav-button')].find((b) => b.textContent.includes('공고 찾기'))
+  noticeTabForQuery?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  await sleep(500)
+  const noticeSearchValue = doc.querySelector('.notice-search')?.value ?? ''
+  check('검색어: 공고 찾기 탭 검색어가 유지됨', noticeSearchValue === '사관학교', `공고 검색어="${noticeSearchValue}"`)
+  check('검색어: 창업공간 검색어가 공고 결과를 좁히지 않음', doc.querySelectorAll('.notice-card').length > 0, `${doc.querySelectorAll('.notice-card').length}장`)
+  setInput(window, '.notice-search', '')
+  await sleep(500)
+
   /* 1-7c. 내 조건 자가진단 — 만 나이·업력 계산기 */
   check('자가진단: 입력 전에는 판정 배지 없음', doc.querySelectorAll('.notice-card .eligibility-badge').length === 0)
   check('자가진단: 입력 안내 문구 표시', (doc.querySelector('.elig-summary')?.textContent || '').includes('입력하면'))
@@ -344,6 +395,59 @@ const setInput = (win, selector, value) => {
   check('창업공간: 상세 모달에 입주 전 업종·주소 확인 안내', modalText.includes('업종') && modalText.includes('주소 이전'))
   check('창업공간: API에 없는 값은 "기관 문의 필요"로 안내', modalText.includes('기관 문의 필요'))
   dom.window.close()
+}
+
+/* ── 1-10단계: 라이브러리 단위 검증 (날짜·분할 재시도·지원 성격) ── */
+{
+  const lib = await import(pathToFileURL(libPath).href)
+  const kstToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+  check('날짜: todayISO 가 KST 날짜', lib.todayISO() === kstToday, `${lib.todayISO()} / ${kstToday}`)
+  check('날짜: 오늘 마감은 남은 일수 0(D-Day)', lib.daysUntil(kstToday, kstToday) === 0, String(lib.daysUntil(kstToday, kstToday)))
+  const plus = (days) => {
+    const [year, month, day] = kstToday.split('-').map(Number)
+    const date = new Date(Date.UTC(year, month - 1, day + days))
+    return date.toISOString().slice(0, 10)
+  }
+  check('날짜: 내일 마감은 남은 일수 1(D-1)', lib.daysUntil(plus(1), kstToday) === 1, String(lib.daysUntil(plus(1), kstToday)))
+  check('날짜: 어제 마감은 음수', lib.daysUntil(plus(-1), kstToday) === -1, String(lib.daysUntil(plus(-1), kstToday)))
+
+  /* 기업마당 502 → page=1·2·3 을 size=200 으로 호출해 500건 누락 없이 */
+  const calls = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input))
+    calls.push(`${url.pathname}?${url.searchParams.toString()}`)
+    const size = Number(url.searchParams.get('size'))
+    const page = Number(url.searchParams.get('page'))
+    if (size === 500) return new Response('bad gateway', { status: 502 })
+    const items = Array.from({ length: size }, (_, index) => ({ pblancId: `P${(page - 1) * size + index + 1}` }))
+    return new Response(JSON.stringify({ ok: true, items, total: 9999 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  let businessItems = []
+  let businessError = ''
+  try {
+    businessItems = await lib.loadLiveBusiness('https://proxy.local', 500)
+  } catch (error) {
+    businessError = String(error)
+  }
+  globalThis.fetch = realFetch
+  const fallbackCalls = calls.filter((call) => !call.includes('size=500')).map((call) => call.replace('/api/bizinfo?', ''))
+  check('기업마당 폴백: 500 실패 후 page 1·2·3 을 size=200 으로 호출', fallbackCalls.join(' , ') === 'page=1&size=200 , page=2&size=200 , page=3&size=200', fallbackCalls.join(' / ') || businessError)
+  check('기업마당 폴백: 500건 누락·중복 없음', businessItems.length === 500 && new Set(businessItems.map((item) => item.pblancId)).size === 500, `${businessItems.length}건`)
+
+  /* 지원 성격 오분류 보정 */
+  const mentoring = lib.mapKstartup({ biz_pbanc_nm: '2027년 청년 창업 멘토링 지원사업', aply_trgt_ctnt: '입주기업 및 예비창업자', pbanc_ctnt: '입주기업을 대상으로 1:1 멘토링과 교육을 지원합니다.' })
+  check('지원 성격: 멘토링 공고가 "교육/멘토링"', mentoring.supportType === '교육/멘토링', mentoring.supportType)
+  const occupancy = lib.mapKstartup({ biz_pbanc_nm: '창업보육센터 입주기업 모집', pbanc_ctnt: '입주 공간 제공 및 교육·멘토링 프로그램 운영' })
+  check('지원 성격: 입주 공고는 "공간 입주"', occupancy.supportType === '공간 입주', occupancy.supportType)
+  const loan = lib.mapBusiness({ pblancNm: '소상공인 정책자금 융자 지원사업', bsnsSumryCn: '저리로 융자 지원' })
+  check('지원 성격: 융자 공고는 "융자/대출"', loan.supportType === '융자/대출', loan.supportType)
+  const snapshot = JSON.parse(fallbackBody)
+  const allNotices = [...lib.normalizeRows(snapshot.business.items).map(lib.mapBusiness), ...lib.normalizeRows(snapshot.kstartup.rows).map(lib.mapKstartup)]
+  const misclassified = allNotices.filter((notice) => /멘토링|교육|컨설팅|아카데미|캠프|강좌/.test(notice.title) && !/입주|입점|공간/.test(notice.title) && notice.supportType === '공간 입주')
+  check('지원 성격: 제목이 교육·멘토링인 공고가 "공간 입주"로 분류되지 않음', misclassified.length === 0, `${misclassified.length}건 ${misclassified.slice(0, 2).map((notice) => notice.title).join(' / ')}`)
+  const supportSpread = new Set(allNotices.map((notice) => notice.supportType))
+  check('지원 성격: 5가지 성격이 모두 구분됨', supportSpread.size >= 5, [...supportSpread].join(' · '))
 }
 
 /* ── 2단계: Worker 프록시 경유 실시간 ─────────────────── */

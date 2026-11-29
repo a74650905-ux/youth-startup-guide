@@ -104,12 +104,13 @@ export const loadLiveBusiness = async (proxy: string, size = 500) => {
   }
 
   // 2순위: 200건씩 나눠 병렬 호출. 개별 응답이 작아 느린 환경에서도 들어온다.
+  // 페이지 크기는 항상 BUSINESS_PAGE_SIZE 로 같게 두고 마지막에 size 만큼만 잘라 쓴다.
+  // (페이지마다 size 를 다르게 주면 page=3&size=100 이 201~300 번을 다시 내려와 100건이 빠짐)
   const pageCount = Math.max(1, Math.ceil(size / BUSINESS_PAGE_SIZE))
   const pages = await Promise.all(
-    Array.from({ length: pageCount }, (_, index) => {
-      const pageSize = Math.min(BUSINESS_PAGE_SIZE, size - index * BUSINESS_PAGE_SIZE)
-      return fetchJson<LiveResponse>(proxyPath(proxy, `bizinfo?page=${index + 1}&size=${pageSize}`), DEFAULT_TIMEOUT).catch(() => null)
-    }),
+    Array.from({ length: pageCount }, (_, index) =>
+      fetchJson<LiveResponse>(proxyPath(proxy, `bizinfo?page=${index + 1}&size=${BUSINESS_PAGE_SIZE}`), DEFAULT_TIMEOUT).catch(() => null),
+    ),
   )
   const seen = new Set<string>()
   const merged: unknown[] = []
@@ -122,7 +123,7 @@ export const loadLiveBusiness = async (proxy: string, size = 500) => {
   if (!merged.length && pages.every((data) => data === null)) {
     throw new Error('기업마당 데이터를 받지 못했습니다.')
   }
-  return merged
+  return merged.slice(0, size)
 }
 
 export const loadLiveKstartup = async (proxy: string, size = 300) => {

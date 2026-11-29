@@ -1,4 +1,4 @@
-import { Notice } from '../lib/models'
+import { Notice, daysUntil } from '../lib/models'
 import type { EligibilityResult } from '../lib/profile'
 import { EligibilityBadge } from './EligibilityBadge'
 
@@ -16,8 +16,8 @@ const deadlineLabel = (notice: Notice) => {
   if (notice.status === '상시접수') return notice.statusNote || '상시접수'
   if (notice.status === '일정확인') return notice.statusNote || '일정 확인'
   if (!notice.deadline) return '일정 확인'
-  const end = new Date(`${notice.deadline}T23:59:59`).getTime()
-  const days = Math.ceil((end - Date.now()) / 86400000)
+  // 날짜만 비교한다(시각을 섞으면 오늘 마감이 D-1 로 밀린다).
+  const days = daysUntil(notice.deadline)
   return days <= 0 ? 'D-Day' : `D-${days}`
 }
 
@@ -31,7 +31,7 @@ export function NoticeCard({ notice, saved, onSave, onDetail, eligibility }: Pro
       <span className={`source-badge ${notice.source === '기업마당' ? 'business' : 'kstartup'}`}>{notice.source}</span>
       <div className="status-group">
         <span className={`recruitment-status ${statusClass(notice)}`}>{status}</span>
-        <span className={notice.status === '마감' ? 'deadline closed' : 'deadline'}>{deadlineLabel(notice)}</span>
+        <span className={notice.status === '마감' ? 'deadline closed' : 'deadline'} data-deadline={notice.deadline || ''}>{deadlineLabel(notice)}</span>
       </div>
     </div>
     <h3>{notice.title}</h3>

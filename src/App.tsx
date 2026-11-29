@@ -10,7 +10,7 @@ import {
   normalizeProxyUrl,
   setProxyUrl as persistProxyUrl,
 } from './lib/api'
-import { compareNotices, groupSpaces, mapBusiness, mapKstartup, mapSpace, normalizeRows, NATIONWIDE_LABEL, Notice, NoticeStatus, Space, SpaceGroup, StageKey, SupportType } from './lib/models'
+import { compareNotices, daysUntil, groupSpaces, mapBusiness, mapKstartup, mapSpace, normalizeRows, NATIONWIDE_LABEL, Notice, NoticeStatus, Space, SpaceGroup, StageKey, SupportType } from './lib/models'
 import { addBookmark, bookmarkKey, readBookmarks, readChecklist, readProfile, readSettlement, removeBookmark, sortBookmarks, writeChecklist, writeProfile, writeSettlement } from './lib/storage'
 import { countEligibility, EligibilityResult, EMPTY_PROFILE, isProfileEmpty, judgeEligibility, UserProfile } from './lib/profile'
 import { NoticeCard } from './components/NoticeCard'
@@ -77,7 +77,7 @@ const formatStamp = (value: string) => {
 
 const daysLeft = (deadline: string) => {
   if (!deadline) return Number.POSITIVE_INFINITY
-  return Math.ceil((new Date(`${deadline}T23:59:59`).getTime() - Date.now()) / 86400000)
+  return daysUntil(deadline)
 }
 
 type NoticeSectionProps = {
@@ -154,7 +154,8 @@ export default function App() {
   const [supportFilter, setSupportFilter] = useState<'' | SupportType>('')
   const [includeNationwide, setIncludeNationwide] = useState(true)
   const [spaceType, setSpaceType] = useState('전체 유형')
-  const [query, setQuery] = useState('')
+  const [noticeQuery, setNoticeQuery] = useState('')
+  const [spaceQuery, setSpaceQuery] = useState('')
   const [selected, setSelected] = useState<Notice | null>(null)
   const [selectedSpace, setSelectedSpace] = useState<SpaceGroup | null>(null)
   const [localLimit, setLocalLimit] = useState(PAGE_SIZE)
@@ -232,11 +233,11 @@ export default function App() {
   useEffect(() => {
     setLocalLimit(PAGE_SIZE)
     setCommonLimit(PAGE_SIZE)
-  }, [region, stage, age, field, query, tab, statusFilter, supportFilter, includeNationwide])
+  }, [region, stage, age, field, noticeQuery, tab, statusFilter, supportFilter, includeNationwide])
 
   useEffect(() => {
     setSpaceLimit(PAGE_SIZE)
-  }, [region, spaceType, tab, query])
+  }, [region, spaceType, tab, spaceQuery])
 
   /** 창업공간 API는 같은 센터를 건물·호실 단위로 여러 행 내려 준다 → 센터 단위로 묶는다. */
   const spaceGroups = useMemo(() => groupSpaces(spaces), [spaces])
@@ -258,7 +259,8 @@ export default function App() {
     return ['전국', ...sorted]
   }, [notices, spaceGroups])
 
-  const keyword = query.trim().toLowerCase()
+  const keyword = noticeQuery.trim().toLowerCase()
+  const spaceKeyword = spaceQuery.trim().toLowerCase()
   const schoolQuery = /사관학교/.test(keyword)
 
   /** 필터를 모두 적용한 결과 (지역은 지역 한정/전국 공통을 나눠 그리므로 여기서는 '지역 관련'까지만 본다). */
@@ -288,12 +290,12 @@ export default function App() {
         (space) =>
           (region === '전국' || space.region === region) &&
           (spaceType === '전체 유형' || space.type === spaceType) &&
-          (!keyword ||
+          (!spaceKeyword ||
             `${space.name} ${space.address} ${space.type} ${space.intro} ${space.places.map((place) => `${place.building} ${place.address}`).join(' ')}`
               .toLowerCase()
-              .includes(keyword)),
+              .includes(spaceKeyword)),
       ),
-    [spaceGroups, region, spaceType, keyword],
+    [spaceGroups, region, spaceType, spaceKeyword],
   )
 
   const savedKeys = useMemo(() => new Set(bookmarks.map((bookmark) => bookmarkKey(bookmark.source, bookmark.noticeId))), [bookmarks])
@@ -471,7 +473,7 @@ export default function App() {
               <div className="filters">
                 <label>
                   검색어
-                  <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="공고명·기관·키워드" />
+                  <input type="search" className="notice-search" value={noticeQuery} onChange={(event) => setNoticeQuery(event.target.value)} placeholder="공고명·기관·키워드" />
                 </label>
                 <label>
                   지역
@@ -612,7 +614,7 @@ export default function App() {
             <div className="filters space-filters">
               <label>
                 검색어
-                <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="센터명·주소" />
+                <input type="search" className="space-search" value={spaceQuery} onChange={(event) => setSpaceQuery(event.target.value)} placeholder="센터명·주소" />
               </label>
               <label>
                 지역
