@@ -12,6 +12,8 @@ export type Bookmark = {
 
 const BOOKMARK_KEY = 'ysa.bookmarks.v1'
 const CHECKLIST_KEY = 'startup-checklist'
+const PROFILE_KEY = 'ysa.profile.v1'
+const SETTLEMENT_KEY = 'ysa.settlementChecklist.v1'
 export const bookmarkKey = (source: string, noticeId: string) => `${source}:${noticeId}`
 
 const safeParse = <T,>(raw: string | null, fallback: T): T => {
@@ -81,6 +83,42 @@ export const readChecklist = (): Record<string, boolean> => {
 export const writeChecklist = (tasks: Record<string, boolean>) => {
   try {
     localStorage.setItem(CHECKLIST_KEY, JSON.stringify(tasks))
+  } catch {
+    /* noop */
+  }
+}
+
+/** '내 조건' 자가진단 프로필 — 이 브라우저에만 저장한다. */
+export const readProfile = <T extends object>(fallback: T): T => {
+  try {
+    const value = safeParse<T | null>(localStorage.getItem(PROFILE_KEY), null)
+    return value && typeof value === 'object' ? { ...fallback, ...value } : fallback
+  } catch {
+    return fallback
+  }
+}
+
+export const writeProfile = (profile: object) => {
+  try {
+    localStorage.setItem(PROFILE_KEY, JSON.stringify(profile))
+  } catch {
+    /* noop */
+  }
+}
+
+/** '합격 후 정산·집행 체크리스트' — 일반 준비 서류 체크와 따로 보관한다. */
+export const readSettlement = (): Record<string, boolean> => {
+  try {
+    const value = safeParse<Record<string, boolean>>(localStorage.getItem(SETTLEMENT_KEY), {})
+    return value && typeof value === 'object' ? value : {}
+  } catch {
+    return {}
+  }
+}
+
+export const writeSettlement = (tasks: Record<string, boolean>) => {
+  try {
+    localStorage.setItem(SETTLEMENT_KEY, JSON.stringify(tasks))
   } catch {
     /* noop */
   }

@@ -1,10 +1,14 @@
 import { Notice } from '../lib/models'
+import type { EligibilityResult } from '../lib/profile'
+import { EligibilityBadge } from './EligibilityBadge'
 
 type Props = {
   notice: Notice
   saved: boolean
   onSave: (notice: Notice) => void
   onDetail: (notice: Notice) => void
+  /** '내 조건' 프로필이 입력됐을 때만 값이 있다. */
+  eligibility?: EligibilityResult | null
 }
 
 const deadlineLabel = (notice: Notice) => {
@@ -19,10 +23,10 @@ const deadlineLabel = (notice: Notice) => {
 
 const statusClass = (notice: Notice) => (notice.status === '모집중' ? 'open' : notice.status === '상시접수' ? 'ongoing' : notice.status === '마감' ? 'closed' : 'check')
 
-export function NoticeCard({ notice, saved, onSave, onDetail }: Props) {
+export function NoticeCard({ notice, saved, onSave, onDetail, eligibility }: Props) {
   const status = notice.status || '일정확인'
   const regionLabel = notice.nationwide ? '전국(공통)' : notice.region || '지역 확인'
-  return <article className="notice-card">
+  return <article className={`notice-card${eligibility ? ` eligible-${eligibility.level === '지원 가능' ? 'ok' : eligibility.level === '요건 미충족' ? 'fail' : 'check'}` : ''}`}>
     <div className="card-topline">
       <span className={`source-badge ${notice.source === '기업마당' ? 'business' : 'kstartup'}`}>{notice.source}</span>
       <div className="status-group">
@@ -34,6 +38,7 @@ export function NoticeCard({ notice, saved, onSave, onDetail }: Props) {
     <p className="notice-agency">
       {notice.agency} · <span className={notice.nationwide ? 'region-common' : undefined}>{regionLabel}</span>
     </p>
+    {eligibility && <EligibilityBadge result={eligibility} />}
     <div className="card-badges">
       <span className={`support-badge ${notice.supportType?.replace(/[\s/]/g, '-') || ''}`}>{notice.supportType || '성격 미분류'}</span>
       {notice.category && <span className="type-badge">{notice.category}</span>}

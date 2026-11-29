@@ -107,6 +107,17 @@ const clickButton = (win, text) => {
 const cardStatuses = (doc) => [...doc.querySelectorAll('.notice-card .recruitment-status')].map((node) => node.textContent.trim())
 const cardBadges = (doc, selector) => [...doc.querySelectorAll(`.notice-card ${selector}`)].map((node) => node.textContent.trim())
 
+/** React 입력값을 실제 사용자처럼 바꾼다(date/text 공통). */
+const setInput = (win, selector, value) => {
+  const input = win.document.querySelector(selector)
+  if (!input) return false
+  const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value').set
+  setter.call(input, value)
+  input.dispatchEvent(new win.Event('input', { bubbles: true }))
+  input.dispatchEvent(new win.Event('change', { bubbles: true }))
+  return true
+}
+
 /* ── 1단계: 프록시 없음 = 정적 폴백 ───────────────────── */
 {
   const dom = buildDom({})
@@ -213,6 +224,64 @@ const cardBadges = (doc, selector) => [...doc.querySelectorAll(`.notice-card ${s
   typeSearch('')
   await sleep(400)
 
+  /* 1-7c. 내 조건 자가진단 — 만 나이·업력 계산기 */
+  check('자가진단: 입력 전에는 판정 배지 없음', doc.querySelectorAll('.notice-card .eligibility-badge').length === 0)
+  check('자가진단: 입력 안내 문구 표시', (doc.querySelector('.elig-summary')?.textContent || '').includes('입력하면'))
+  setInput(window, '.profile-birth', '2003-06-23')
+  setInput(window, '.profile-base', '2026-11-29')
+  await sleep(400)
+  const ageText = doc.querySelector('.age-years')?.textContent?.trim() || ''
+  check('계산기: 만 나이 자동 계산(2003-06-23 → 만 23세)', ageText.includes('만 23세'), ageText)
+  const ageMeta = doc.querySelector('.age-meta')?.textContent || ''
+  check('계산기: 기준일·생일 경과 표시', ageMeta.includes('2026-11-29') && ageMeta.includes('생일 지남'), ageMeta)
+  const cutoffRow = doc.querySelector('.cutoff-table tr[data-limit="39"]')
+  check('계산기: 만 39세 이하 기준 충족/기준 출생일 표시', cutoffRow?.getAttribute('data-ok') === 'true' && /1986-11-30/.test(cutoffRow.textContent), cutoffRow?.textContent?.replace(/\s+/g, ' ').trim() || '')
+
+  chooseSelect(window, '사업자등록', '기창업')
+  await sleep(300)
+  setInput(window, '.profile-open', '2024-03-01')
+  await sleep(400)
+  const bizAge = doc.querySelector('.business-age')?.textContent?.trim() || ''
+  check('계산기: 업력 자동 계산(2024-03-01 개업 → 업력 2년 8개월)', bizAge.includes('2년 8개월'), bizAge)
+  chooseSelect(window, '사업자등록', '예비창업')
+  await sleep(300)
+
+  /* 1-7d. 프로필 입력 → 공고별 3단계 배지 */
+  chooseSelect(window, '시·도', '경기')
+  setInput(window, '.profile-sigungu', '양주시')
+  chooseSelect(window, '재직 여부', '재직중')
+  await sleep(600)
+  const savedProfile = JSON.parse(window.localStorage.getItem('ysa.profile.v1') || '{}')
+  check('자가진단: 프로필이 localStorage 에 저장', savedProfile.sido === '경기' && savedProfile.birthDate === '2003-06-23' && savedProfile.employment === '재직중', JSON.stringify(savedProfile))
+  const cardCount = doc.querySelectorAll('.notice-card').length
+  const badges = cardBadges(doc, '.eligibility-badge')
+  check('자가진단: 모든 공고 카드에 판정 배지', cardCount > 0 && badges.length === cardCount, `${badges.length}개 / 카드 ${cardCount}장`)
+  check('자가진단: 배지가 3단계 중 하나로만 표시', badges.every((text) => ['지원 가능', '요건 미충족', '공고문 확인 필요'].includes(text)), [...new Set(badges)].join(' · '))
+  const countOf = (cls) => Number((doc.querySelector(`.elig-summary .${cls}`)?.textContent || '0').replace(/,/g, ''))
+  check(
+    '자가진단: 지원 가능·요건 미충족·공고문 확인 필요가 모두 집계됨',
+    countOf('count-ok') > 0 && countOf('count-fail') > 0 && countOf('count-check') > 0,
+    `가능 ${countOf('count-ok')} · 미충족 ${countOf('count-fail')} · 확인필요 ${countOf('count-check')}`,
+  )
+  const reasonText = doc.querySelector('.notice-card .eligibility-reason')?.textContent?.trim() || ''
+  check('자가진단: 배지 옆에 판정 이유 표시', reasonText.length > 5, reasonText.slice(0, 60))
+  const badgeTitle = doc.querySelector('.notice-card .eligibility-row')?.getAttribute('title') || ''
+  check('자가진단: 배지 툴팁에 항목별 근거', badgeTitle.includes('[연령]') && badgeTitle.includes('[지역]'), badgeTitle.split('\n')[1] || badgeTitle.slice(0, 60))
+
+  const eligibilityDetailButton = [...doc.querySelectorAll('.notice-card .card-actions button')].find((b) => b.textContent.includes('상세'))
+  eligibilityDetailButton?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  await sleep(300)
+  const modalWithProfile = doc.querySelector('.modal')?.textContent?.replace(/\s+/g, ' ') || ''
+  check('자가진단: 상세 모달에 내 조건 판정', modalWithProfile.includes('내 조건 자가진단') && (doc.querySelectorAll('.modal .eligibility-checks li').length === 4), `${doc.querySelectorAll('.modal .eligibility-checks li').length}항목`)
+  ;[...doc.querySelectorAll('.modal .icon-button')].forEach((b) => b.dispatchEvent(new window.MouseEvent('click', { bubbles: true })))
+  await sleep(300)
+
+  const resetButton = [...doc.querySelectorAll('.profile-actions button')].find((b) => b.textContent.includes('초기화'))
+  resetButton?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  await sleep(400)
+  check('자가진단: 초기화하면 배지도 사라짐', doc.querySelectorAll('.notice-card .eligibility-badge').length === 0)
+  check('자가진단: 초기화하면 저장값도 비워짐', (JSON.parse(window.localStorage.getItem('ysa.profile.v1') || '{}').sido || '') === '')
+
   const firstDetailButton = [...doc.querySelectorAll('.notice-card .card-actions button')].find((b) => b.textContent.includes('상세'))
   firstDetailButton?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
   await sleep(300)
@@ -235,6 +304,25 @@ const cardBadges = (doc, selector) => [...doc.querySelectorAll(`.notice-card ${s
   check('체크리스트 탭: 저장한 공고 표시', doc.querySelectorAll('.saved-item').length === 1)
   const asideText = doc.querySelector('.task-panel')?.textContent?.replace(/\s+/g, ' ') || ''
   check('체크리스트 탭: 접수·정산 주의 안내', asideText.includes('접수·마감 주의') && asideText.includes('집행·정산'), asideText.slice(0, 60))
+
+  /* 1-8b. 합격 후 정산·집행 체크리스트 */
+  const steps = [...doc.querySelectorAll('.settlement-step')]
+  const stepTitles = steps.map((node) => node.querySelector('.settlement-title strong')?.textContent?.trim() || '')
+  check('정산 체크리스트: 4단계 렌더', steps.length === 4, stepTitles.join(' / '))
+  check(
+    '정산 체크리스트: 전용 카드·사전승인·비목별 증빙·e나라도움 포함',
+    ['사업비 전용 카드', '사전승인', '비목별 증빙', 'e나라도움'].every((keyword) => stepTitles.some((title) => title.includes(keyword))),
+    stepTitles.join(' / '),
+  )
+  const pointCount = doc.querySelectorAll('.settlement-step .settlement-points li').length
+  const cautionCount = doc.querySelectorAll('.settlement-step .settlement-caution').length
+  check('정산 체크리스트: 단계별 주의사항 표시', pointCount >= 12 && cautionCount === 4, `항목 ${pointCount} · 주의 ${cautionCount}`)
+  const firstStepBox = doc.querySelector('.settlement-step input[type="checkbox"]')
+  firstStepBox?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  await sleep(300)
+  const settlementSaved = JSON.parse(window.localStorage.getItem('ysa.settlementChecklist.v1') || '{}')
+  check('정산 체크리스트: 체크 상태가 localStorage 에 저장', settlementSaved.card === true, JSON.stringify(settlementSaved))
+  check('정산 체크리스트: 완료 개수 표시', (doc.querySelector('.settlement-progress')?.textContent || '').includes('1/4'), doc.querySelector('.settlement-progress')?.textContent || '')
 
   /* 1-9. 창업공간 안내 */
   const spaceTab1 = [...doc.querySelectorAll('.nav-button')].find((b) => b.textContent.includes('창업공간'))

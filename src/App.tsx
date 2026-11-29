@@ -11,9 +11,12 @@ import {
   setProxyUrl as persistProxyUrl,
 } from './lib/api'
 import { compareNotices, groupSpaces, mapBusiness, mapKstartup, mapSpace, normalizeRows, NATIONWIDE_LABEL, Notice, NoticeStatus, Space, SpaceGroup, StageKey, SupportType } from './lib/models'
-import { addBookmark, bookmarkKey, readBookmarks, readChecklist, removeBookmark, sortBookmarks, writeChecklist } from './lib/storage'
+import { addBookmark, bookmarkKey, readBookmarks, readChecklist, readProfile, readSettlement, removeBookmark, sortBookmarks, writeChecklist, writeProfile, writeSettlement } from './lib/storage'
+import { countEligibility, EligibilityResult, EMPTY_PROFILE, isProfileEmpty, judgeEligibility, UserProfile } from './lib/profile'
 import { NoticeCard } from './components/NoticeCard'
 import { NoticeModal } from './components/NoticeModal'
+import { ProfilePanel } from './components/ProfilePanel'
+import { SettlementChecklist } from './components/SettlementChecklist'
 import { SpaceCard } from './components/SpaceCard'
 import { SpaceModal } from './components/SpaceModal'
 import { SettingsModal } from './components/SettingsModal'
@@ -86,10 +89,11 @@ type NoticeSectionProps = {
   savedKeys: Set<string>
   onSave: (notice: Notice) => void
   onDetail: (notice: Notice) => void
+  eligibilityById?: Map<string, EligibilityResult | null>
   emptyText?: string
 }
 
-function NoticeSection({ title, description, items, limit, onMore, savedKeys, onSave, onDetail, emptyText }: NoticeSectionProps) {
+function NoticeSection({ title, description, items, limit, onMore, savedKeys, onSave, onDetail, eligibilityById, emptyText }: NoticeSectionProps) {
   const shown = items.slice(0, limit)
   return (
     <section className="notice-section">
@@ -105,7 +109,14 @@ function NoticeSection({ title, description, items, limit, onMore, savedKeys, on
         <>
           <div className="notice-grid">
             {shown.map((notice) => (
-              <NoticeCard key={notice.id} notice={notice} saved={savedKeys.has(bookmarkKey(notice.source, notice.noticeId))} onSave={onSave} onDetail={onDetail} />
+              <NoticeCard
+                key={notice.id}
+                notice={notice}
+                saved={savedKeys.has(bookmarkKey(notice.source, notice.noticeId))}
+                onSave={onSave}
+                onDetail={onDetail}
+                eligibility={eligibilityById?.get(notice.id) ?? null}
+              />
             ))}
           </div>
           {items.length > shown.length && (
@@ -129,6 +140,8 @@ export default function App() {
   const [spaces, setSpaces] = useState<Space[]>([])
   const [bookmarks, setBookmarks] = useState(() => sortBookmarks(readBookmarks()))
   const [tasks, setTasks] = useState<Record<string, boolean>>(() => readChecklist())
+  const [settlementTasks, setSettlementTasks] = useState<Record<string, boolean>>(() => readSettlement())
+  const [profile, setProfile] = useState<UserProfile>(() => readProfile<UserProfile>(EMPTY_PROFILE))
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [status, setStatus] = useState<DataStatus>({ mode: 'loading', live: [], stale: [], updatedAt: '', snapshotAt: '' })
@@ -310,6 +323,33 @@ export default function App() {
     writeChecklist(next)
   }
 
+  const toggleSettlement = (id: string) => {
+    const next = { ...settlementTasks, [id]: !settlementTasks[id] }
+    setSettlementTasks(next)
+    writeSettlement(next)
+  }
+
+  const updateProfile = (patch: Partial<UserProfile>) => {
+    const next = { ...profile, ...patch }
+    setProfile(next)
+    writeProfile(next)
+  }
+
+  const resetProfile = () => {
+    setProfile(EMPTY_PROFILE)
+    writeProfile(EMPTY_PROFILE)
+  }
+
+  /** 프로필이 입력되어 있을 때만 공고별 3단계 판정을 만든다. */
+  const eligibilityById = useMemo(() => {
+    const map = new Map<string, EligibilityResult | null>()
+    if (isProfileEmpty(profile)) return map
+    notices.forEach((notice) => map.set(notice.id, judgeEligibility(notice, profile)))
+    return map
+  }, [notices, profile])
+
+  const eligibilityCounts = useMemo(() => countEligibility(notices.map((notice) => eligibilityById.get(notice.id) ?? null)), [notices, eligibilityById])
+
   const applyProxy = (url: string) => {
     persistProxyUrl(url)
     void load()
@@ -419,6 +459,7 @@ export default function App() {
 
         {tab === '공고 찾기' && (
           <>
+            <ProfilePanel profile={profile} counts={eligibilityCounts} onChange={updateProfile} onReset={resetProfile} />
             <section className="filter-panel">
               <div className="section-heading">
                 <div>
@@ -520,6 +561,7 @@ export default function App() {
                     savedKeys={savedKeys}
                     onSave={toggleBookmark}
                     onDetail={setSelected}
+                    eligibilityById={eligibilityById}
                     emptyText={`${region} 한정 공고가 없습니다. 아래 전국 공통 공고를 확인해 보세요.`}
                   />
                   {includeNationwide && (
@@ -532,6 +574,7 @@ export default function App() {
                       savedKeys={savedKeys}
                       onSave={toggleBookmark}
                       onDetail={setSelected}
+                      eligibilityById={eligibilityById}
                     />
                   )}
                 </>
@@ -545,6 +588,7 @@ export default function App() {
                   savedKeys={savedKeys}
                   onSave={toggleBookmark}
                   onDetail={setSelected}
+                  eligibilityById={eligibilityById}
                 />
               )}
             </section>
@@ -611,7 +655,8 @@ export default function App() {
         )}
 
         {tab === '내 체크리스트' && (
-          <section className="checklist-layout content-section">
+          <>
+            <section className="checklist-layout content-section">
             <div>
               <div className="section-heading">
                 <div>
@@ -680,6 +725,8 @@ export default function App() {
               </div>
             </aside>
           </section>
+            <SettlementChecklist tasks={settlementTasks} onToggle={toggleSettlement} />
+          </>
         )}
       </main>
 
@@ -690,7 +737,7 @@ export default function App() {
         </div>
       </footer>
 
-      <NoticeModal notice={selected} onClose={() => setSelected(null)} />
+      <NoticeModal notice={selected} eligibility={selected ? eligibilityById.get(selected.id) ?? null : null} onClose={() => setSelected(null)} />
       <SpaceModal space={selectedSpace} onClose={() => setSelectedSpace(null)} />
       <SettingsModal open={settingsOpen} current={normalizeProxyUrl(getProxyUrl())} envUrl={envProxyUrl()} onClose={() => setSettingsOpen(false)} onApply={applyProxy} onDisable={disableProxy} />
     </div>

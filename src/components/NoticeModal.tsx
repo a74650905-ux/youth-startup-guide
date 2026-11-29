@@ -1,10 +1,12 @@
 import { Notice } from '../lib/models'
+import type { EligibilityResult } from '../lib/profile'
 import { APPLICATION_TIPS, ELIGIBILITY_TIPS, SETTLEMENT_TIPS, YOUTH_SCHOOL_CAUTION } from '../lib/guides'
 import { CautionBox, TipList } from './TipList'
+import { EligibilityDetail } from './EligibilityBadge'
 
-type Props = { notice: Notice | null; onClose: () => void }
+type Props = { notice: Notice | null; eligibility?: EligibilityResult | null; onClose: () => void }
 
-export function NoticeModal({ notice, onClose }: Props) {
+export function NoticeModal({ notice, eligibility, onClose }: Props) {
   if (!notice) return null
   const status = notice.status || notice.recruitmentStatus || '공고문 확인'
   const statusText = notice.statusNote ? `${status} (${notice.statusNote})` : status
@@ -22,6 +24,12 @@ export function NoticeModal({ notice, onClose }: Props) {
         <div className="caution-wrap">
           <CautionBox {...YOUTH_SCHOOL_CAUTION} />
         </div>
+      )}
+      {eligibility && (
+        <section className="detail-section">
+          <h3>내 조건 자가진단</h3>
+          <EligibilityDetail result={eligibility} />
+        </section>
       )}
       <div className="detail-grid">
         <p><strong>신청 기간</strong>{notice.period || notice.deadline || '일정 확인 필요'}</p>
