@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview --port 4173",
     "typecheck": "tsc --noEmit",
+    "smoke": "node scripts/smoke-local.mjs",
     "fallback": "python3 scripts/export_fallback.py"
   },
   "dependencies": {

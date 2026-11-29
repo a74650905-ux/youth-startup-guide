@@ -1,15 +1,33 @@
+export type NoticeStatus = '모집중' | '상시접수' | '일정확인' | '마감'
+export type SupportType = '사업화 자금' | '융자/대출' | '공간 입주' | '교육/멘토링' | '행사/네트워크' | '기타'
+export type StageKey = '예비창업' | '초기창업' | '도약기'
+
 export type Notice = {
   id: string
   source: '기업마당' | 'K-Startup'
   noticeId: string
   title: string
+  /** 지역 필터에 쓰는 대표 지역. 전국 단위 공고는 `전국(공통)` */
   region: string
+  /** 17개 시·도 태그에서 실제로 걸린 지역들 */
+  regionTags: string[]
+  /** 지역 태그가 10개 이상이거나 전국 키워드가 있는 공고 */
+  nationwide: boolean
   category: string
+  /** 지원 성격(사업화 자금·융자/대출·공간 입주·교육/멘토링·행사/네트워크) */
+  supportType: SupportType
   target: string
   benefit: string
   preferred: string
+  /** 종료일(YYYY-MM-DD). 문구형 접수는 빈 문자열 */
   deadline: string
   period: string
+  /** 정규화한 모집 상태 */
+  status: NoticeStatus
+  /** 상태 부연 (예: 예산 소진 시까지) */
+  statusNote: string
+  /** 업력 기준 태그 */
+  stages: StageKey[]
   body: string
   agency: string
   department: string
@@ -34,6 +52,7 @@ export type Space = {
   postalCode: string
   latitude: string
   longitude: string
+  buildingId: string
 }
 
 type DataRow = Record<string, unknown>
@@ -50,21 +69,168 @@ export const stripHtml = (value = '') =>
     .replace(/\s+/g, ' ')
     .trim()
 
-const dateFromText = (value = '') => {
-  const matched = value.match(/(20\d{2})[.\-/]?(\d{2})[.\-/]?(\d{2})/g)
-  const last = matched && matched.length ? matched[matched.length - 1] : undefined
-  if (!last) return ''
-  const digits = last.replace(/\D/g, '')
-  return `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6, 8)}`
+/* ────────────────────────── 지역 분류 ────────────────────────── */
+
+export const REGIONS = ['서울', '부산', '대구', '인천', '광주', '대전', '울산', '세종', '경기', '강원', '충북', '충남', '전북', '전남', '경북', '경남', '제주'] as const
+
+export const NATIONWIDE_LABEL = '전국(공통)'
+
+const REGION_PATTERNS: Record<string, RegExp> = {
+  서울: /서울/,
+  부산: /부산/,
+  대구: /대구/,
+  인천: /인천/,
+  광주: /광주/,
+  대전: /대전/,
+  울산: /울산/,
+  세종: /세종/,
+  경기: /경기/,
+  강원: /강원/,
+  충북: /충북|충청북도/,
+  충남: /충남|충청남도/,
+  전북: /전북|전라북도/,
+  전남: /전남|전라남도/,
+  경북: /경북|경상북도/,
+  경남: /경남|경상남도/,
+  제주: /제주/,
 }
 
-const formatKDate = (value = '') => {
-  const digits = value.replace(/\D/g, '')
-  return digits.length >= 8 ? `${digits.slice(0, 4)}.${digits.slice(4, 6)}.${digits.slice(6, 8)}` : value
+/** 값 하나(해시태그 토큰·기관명·제목)에서 걸리는 지역들. `전남광주` 는 두 지역으로 나눈다. */
+export const regionsInText = (value = ''): string[] => {
+  const compact = value.replace(/\s+/g, '')
+  if (!compact) return []
+  const found: string[] = []
+  if (/전남광주/.test(compact)) found.push('전남', '광주')
+  for (const region of REGIONS) {
+    if (found.includes(region)) continue
+    if (REGION_PATTERNS[region]?.test(compact)) found.push(region)
+  }
+  return found
 }
 
-const regionFromText = (value = '') =>
-  value.match(/(서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|전북|전남|경북|경남|제주)/)?.[1] || '전국'
+const NATIONWIDE_PATTERN = /전국|전\s*지역|전지역|온라인\s*전체/
+
+type RegionResult = { region: string; regionTags: string[]; nationwide: boolean }
+
+/**
+ * 지역 판정.
+ * 기업마당 전국 공고는 17개 시·도 해시태그가 전부 붙어 있어서
+ * 첫 번째 태그(서울 등)를 대표 지역으로 쓰면 지역 공고와 뒤섞인다.
+ * → 해시태그 지역이 10개 이상이거나 전국 키워드가 있으면 `전국(공통)`.
+ */
+export const resolveRegion = ({ title = '', agency = '', hashTags = '', regionHint = '' }: { title?: string; agency?: string; hashTags?: string; regionHint?: string }): RegionResult => {
+  const tokens = hashTags
+    .split(/[,#|/\n]+/)
+    .map((token) => token.trim())
+    .filter(Boolean)
+
+  const tagRegions = new Set<string>()
+  tokens.forEach((token) => regionsInText(token).forEach((region) => tagRegions.add(region)))
+
+  const bracket = title.match(/^\s*[[(（]\s*([^\])）]+)\s*[\])）]/)?.[1] || ''
+  const titleRegions = regionsInText(bracket)
+  const agencyRegions = regionsInText(agency)
+  const hintRegions = regionsInText(regionHint)
+
+  const nationwide = tagRegions.size >= 10 || NATIONWIDE_PATTERN.test(hashTags) || NATIONWIDE_PATTERN.test(bracket) || /^전국$/.test(regionHint.trim())
+
+  if (nationwide) {
+    return { region: NATIONWIDE_LABEL, regionTags: [...tagRegions], nationwide: true }
+  }
+
+  const regionTags = [...new Set([...titleRegions, ...agencyRegions, ...hintRegions, ...tagRegions])]
+  if (regionTags.length) {
+    const fromText = titleRegions[0] || agencyRegions[0] || hintRegions[0]
+    const mergedOnly = !fromText && regionTags.length === 2 && regionTags.includes('전남') && regionTags.includes('광주')
+    const primary = mergedOnly ? '전남·광주' : fromText || REGIONS.find((region) => tagRegions.has(region)) || regionTags[0]
+    return { region: primary, regionTags, nationwide: false }
+  }
+  // 지역 정보가 전혀 없으면 지역 한정이라고 단정하지 않고 전국 공통으로 둔다.
+  return { region: NATIONWIDE_LABEL, regionTags: [], nationwide: true }
+}
+
+/* ────────────────────────── 접수 마감 판정 ────────────────────────── */
+
+const pad2 = (value: string) => value.padStart(2, '0')
+
+const RANGE_PATTERN = /(20\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})\s*일?\s*(?:~|∼|-|–|부터|에서)\s*(?:(20\d{2})\s*[.\-/년]\s*)?(\d{1,2})\s*[.\-/월]\s*(\d{1,2})/
+
+const fullDates = (value = ''): string[] => {
+  const out: string[] = []
+  const pattern = /(20\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})/g
+  let match
+  while ((match = pattern.exec(value)) !== null) {
+    out.push(`${match[1]}-${pad2(match[2])}-${pad2(match[3])}`)
+  }
+  return out
+}
+
+/** 신청 기간 문자열에서 종료일(YYYY-MM-DD)을 뽑는다. 문구형이면 ''. */
+export const deadlineFromPeriod = (period = ''): string => {
+  const range = period.match(RANGE_PATTERN)
+  if (range) {
+    let year = Number(range[4] || range[1])
+    const startMonth = Number(range[2])
+    const endMonth = Number(range[5])
+    if (!range[4] && endMonth < startMonth) year += 1
+    return `${year}-${pad2(range[5])}-${pad2(range[6])}`
+  }
+  const dates = fullDates(period)
+  if (dates.length) return dates[dates.length - 1]
+  const compact = period.replace(/\D/g, '')
+  if (compact.length >= 8 && /^20\d{6}/.test(compact)) return `${compact.slice(0, 4)}-${compact.slice(4, 6)}-${compact.slice(6, 8)}`
+  return ''
+}
+
+const ONGOING_WORDS = /상시|수시|연중|예산\s*소진|소진\s*시|선착순|모집\s*완료|모집\s*마감|마감\s*시|조기\s*마감|마감\s*까지/
+const VARY_WORDS = /(사업|차수|지원\s*분야|지원\s*내용|세부\s*사업|분야)별\s*상이|상이함/
+
+const noteFromPeriod = (period = ''): string => {
+  if (/예산\s*소진|소진\s*시/.test(period)) return '예산 소진 시까지'
+  if (/선착순/.test(period)) return '선착순 접수'
+  if (VARY_WORDS.test(period)) return '사업별 상이'
+  if (/모집\s*완료|모집\s*마감|마감\s*시|조기\s*마감/.test(period)) return '모집 완료 시까지'
+  if (/상시/.test(period)) return '상시 접수'
+  if (/수시|연중/.test(period)) return '수시 접수'
+  return period.trim()
+}
+
+export const todayISO = () => {
+  const now = new Date()
+  return `${now.getFullYear()}-${pad2(String(now.getMonth() + 1))}-${pad2(String(now.getDate()))}`
+}
+
+type StatusInput = { period?: string; endDate?: string; apiClosed?: boolean }
+
+/** 모집 상태 판정: API 마감 표시 → 날짜 → 문구형(상시접수) → 일정 확인 */
+export const resolveStatus = ({ period = '', endDate = '', apiClosed = false }: StatusInput): { status: NoticeStatus; statusNote: string; deadline: string } => {
+  const today = todayISO()
+  if (apiClosed) return { status: '마감', statusNote: '모집 마감', deadline: endDate }
+  const deadline = endDate || deadlineFromPeriod(period)
+  if (deadline) {
+    const note = ONGOING_WORDS.test(period) && !/20\d{2}/.test(period) ? noteFromPeriod(period) : ''
+    return deadline >= today ? { status: '모집중', statusNote: note, deadline } : { status: '마감', statusNote: '기간 종료', deadline }
+  }
+  if (ONGOING_WORDS.test(period)) return { status: '상시접수', statusNote: noteFromPeriod(period), deadline: '' }
+  if (VARY_WORDS.test(period)) return { status: '일정확인', statusNote: noteFromPeriod(period), deadline: '' }
+  return { status: '일정확인', statusNote: period.trim() || '공고문 확인', deadline: '' }
+}
+
+export const statusRank: Record<NoticeStatus, number> = { 모집중: 0, 상시접수: 1, 일정확인: 2, 마감: 3 }
+
+/** 모집중(마감 임박순) → 상시접수 → 일정확인 → 마감(최근 마감순) */
+export const compareNotices = (a: Notice, b: Notice) => {
+  const rankDiff = (statusRank[a.status] ?? 9) - (statusRank[b.status] ?? 9)
+  if (rankDiff !== 0) return rankDiff
+  if (a.status === '마감') {
+    if (a.deadline !== b.deadline) return b.deadline.localeCompare(a.deadline)
+    return a.title.localeCompare(b.title, 'ko')
+  }
+  if (a.status === '모집중' && a.deadline !== b.deadline) return a.deadline.localeCompare(b.deadline)
+  return a.title.localeCompare(b.title, 'ko')
+}
+
+/* ────────────────────────── 분야·성격·업력 ────────────────────────── */
 
 /**
  * 지원 분야 분류. 공고 제목·해시태그·본문을 함께 보고 고른다.
@@ -79,6 +245,39 @@ const categoryFromText = (value = '') => {
   if (/수출|판로|마케팅|홍보|전시|박람회|유통|사업화|경영|디지털|브랜딩/.test(value)) return '사업화'
   if (/창업/.test(value)) return '창업지원'
   return '기타'
+}
+
+/**
+ * 지원 성격(무엇을 주는 공고인지) 분류.
+ * 분야(category)와 달리 금액·공간·교육·행사 중 어느 쪽 지원인지 한눈에 보이게 한다.
+ */
+const supportTypeFromText = (value = '', category = ''): SupportType => {
+  if (/융자|대출|보증|이자\s*지원|이차\s*보전|정책\s*자금|신용\s*보증|저리|상환|자금\s*융통/.test(value)) return '융자/대출'
+  if (/입주|입점|보육실|오피스|창업\s*공간|공간\s*지원|센터\s*입주|임대료|임차료|임대\s*보증금|사무실/.test(value)) return '공간 입주'
+  if (/행사|박람회|전시회|네트워크|포럼|데모데이|경진대회|공모전|컨퍼런스|설명회|워크숍|교류회|페스타|밋업|데모\s*데이/.test(value)) return '행사/네트워크'
+  if (/교육|멘토링|컨설팅|아카데미|캠프|강좌|연수|역량|코칭|상담회|교육생|스쿨|아카데미/.test(value)) return '교육/멘토링'
+  if (/사업화|시제품|마케팅|판로|홍보|수출|브랜딩|디자인|특허|지원금|보조금|사업비|R&D|연구개발|바우처|제작|고도화|실증/.test(value)) return '사업화 자금'
+  if (category === '자금·금융') return '사업화 자금'
+  if (category === '교육·멘토링') return '교육/멘토링'
+  if (category === '공간') return '공간 입주'
+  return '기타'
+}
+
+const stageFromText = (value = ''): StageKey[] => {
+  const stages = new Set<StageKey>()
+  if (/예비\s*창업|창업\s*예정|창업\s*준비|신규\s*창업|아이디어\s*단계/.test(value)) stages.add('예비창업')
+  if (/1년\s*미만|2년\s*미만|3년\s*미만|\d\s*년\s*이내|초기\s*창업|업력\s*3\s*년/.test(value)) stages.add('초기창업')
+  if (/5년\s*미만|7년\s*미만|10년\s*미만|도약|성장\s*단계|스케일\s*업|업력\s*[4-7]\s*년/.test(value)) stages.add('도약기')
+  return [...stages]
+}
+
+/** K-Startup `biz_enyy` 값(예: "예비창업자,1년미만,3년미만,7년미만")을 업력 태그로 바꾼다. */
+const stagesFromEnyy = (value = ''): StageKey[] => {
+  const stages = new Set<StageKey>()
+  if (/예비/.test(value)) stages.add('예비창업')
+  if (/1년미만|2년미만|3년미만/.test(value)) stages.add('초기창업')
+  if (/5년미만|7년미만|10년미만/.test(value)) stages.add('도약기')
+  return [...stages]
 }
 
 const summaryFromText = (value = '') => {
@@ -104,55 +303,92 @@ export const mapBusiness = (row: Record<string, string>): Notice => {
   const body = stripHtml(row.bsnsSumryCn || row.description_17 || row.description || '')
   const hashTags = row.hashTags || ''
   const title = row.pblancNm || row.title_12 || row.title || '지원사업 공고'
+  const agency = row.jrsdInsttNm || row.author || '기업마당'
+  const category = categoryFromText(`${hashTags} ${title} ${row.pblancNm || ''} ${row.trgetNm || ''} ${body.slice(0, 300)}`)
+  const region = resolveRegion({ title, agency, hashTags })
+  const target = row.trgetNm || '공고문에서 지원 대상을 확인해 주세요.'
+  const { status, statusNote, deadline } = resolveStatus({ period })
   return {
     id: `business-${row.pblancId || row.seq || title}`,
     source: '기업마당',
     noticeId: row.pblancId || row.seq || title || 'business-notice',
     title,
-    region: regionFromText(`${title} ${row.jrsdInsttNm || ''} ${row.author || ''} ${hashTags}`),
-    category: categoryFromText(`${hashTags} ${title} ${row.pblancNm || ''} ${body.slice(0, 300)}`),
-    target: row.trgetNm || '공고문에서 지원 대상을 확인해 주세요.',
+    region: region.region,
+    regionTags: region.regionTags,
+    nationwide: region.nationwide,
+    category,
+    supportType: supportTypeFromText(`${title} ${hashTags} ${row.trgetNm || ''} ${body.slice(0, 500)}`, category),
+    target,
     benefit: summaryFromText(body),
     preferred: row.excInsttNm ? `수행기관: ${row.excInsttNm}` : '세부 공고문 확인',
-    deadline: dateFromText(period) || dateFromText(row.creatPnttm || ''),
+    deadline,
     period,
+    status,
+    statusNote,
+    stages: stageFromText(`${title} ${target} ${body.slice(0, 500)}`),
     body,
-    agency: row.jrsdInsttNm || row.author || '기업마당',
+    agency,
     department: '',
     integratedName: '',
     link: row.pblancUrl || row.link_13 || row.link || '',
-    recruitmentStatus: '',
+    recruitmentStatus: status,
     contact: row.refrncNm || '',
     applyMethod: stripHtml(row.reqstMthPapersCn || ''),
     hashTags,
   }
 }
 
+const formatKDate = (value = '') => {
+  const digits = value.replace(/\D/g, '')
+  return digits.length >= 8 ? `${digits.slice(0, 4)}.${digits.slice(4, 6)}.${digits.slice(6, 8)}` : value
+}
+
+const kDateToISO = (value = '') => {
+  const digits = value.replace(/\D/g, '')
+  return digits.length >= 8 ? `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6, 8)}` : ''
+}
+
 export const mapKstartup = (row: Record<string, string>): Notice => {
   const start = formatKDate(row.pbanc_rcpt_bgng_dt || '')
   const end = formatKDate(row.pbanc_rcpt_end_dt || '')
+  const endISO = kDateToISO(row.pbanc_rcpt_end_dt || '')
   const body = stripHtml(row.pbanc_ctnt || '')
-  const methods = [row.aply_mthd_onli_rcpt_istc, row.aply_mthd_vst_rcpt_istc, row.aply_mthd_pssr_rcpt_istc, row.aply_mthd_fax_rcpt_istc, row.aply_mthd_etc_istc]
+  const title = row.biz_pbanc_nm || row.intg_pbanc_biz_nm || '지원사업 공고'
+  const agency = row.pbanc_ntrp_nm || row.sprv_inst || '창업진흥원'
+  const methods = [row.aply_mthd_onli_rcpt_istc, row.aply_mthd_vst_rcpt_istc, row.aply_mthd_pssr_rcpt_istc, row.aply_mthd_fax_rcpt_istc, row.aply_mthd_eml_rcpt_istc]
     .filter(Boolean)
     .join(' · ')
+  const category = categoryFromText(`${row.supt_biz_clsfc || ''} ${title} ${body.slice(0, 300)}`)
+  const region = resolveRegion({ title, agency, regionHint: row.supt_regin || '' })
+  const target = row.aply_trgt_ctnt || row.aply_trgt || '지원 대상 정보 확인 필요'
+  const apiClosed = row.rcrt_prgs_yn === 'N'
+  const { status, statusNote, deadline } = resolveStatus({ period: end || start, endDate: endISO, apiClosed })
+  const enyyStages = stagesFromEnyy(row.biz_enyy || '')
+  const stages = enyyStages.length ? enyyStages : stageFromText(`${target} ${row.biz_enyy || ''} ${title}`)
   return {
     id: `kstartup-${row.pbanc_sn || row.biz_pbanc_nm || 'notice'}`,
     source: 'K-Startup',
     noticeId: row.pbanc_sn || row.biz_pbanc_nm || 'kstartup-notice',
-    title: row.biz_pbanc_nm || row.intg_pbanc_biz_nm || '지원사업 공고',
-    region: regionFromText(row.supt_regin || ''),
-    category: categoryFromText(`${row.supt_biz_clsfc || ''} ${row.biz_pbanc_nm || ''} ${body.slice(0, 300)}`),
-    target: row.aply_trgt_ctnt || row.aply_trgt || '지원 대상 정보 확인 필요',
+    title,
+    region: region.region,
+    regionTags: region.regionTags,
+    nationwide: region.nationwide,
+    category,
+    supportType: supportTypeFromText(`${row.supt_biz_clsfc || ''} ${title} ${target} ${body.slice(0, 500)}`, category),
+    target,
     benefit: summaryFromText(body),
     preferred: [row.biz_trgt_age, row.biz_enyy, row.prfn_matr].filter(Boolean).join(' · ') || '세부 공고문 확인',
-    deadline: dateFromText(row.pbanc_rcpt_end_dt || ''),
+    deadline,
     period: start && end ? `${start} ~ ${end}` : end || start,
+    status,
+    statusNote,
+    stages,
     body,
-    agency: row.pbanc_ntrp_nm || row.sprv_inst || '창업진흥원',
+    agency,
     department: row.biz_prch_dprt_nm || '',
     integratedName: row.intg_pbanc_biz_nm || '',
     link: row.detl_pg_url || row.biz_aply_url || row.biz_gdnc_url || '',
-    recruitmentStatus: row.rcrt_prgs_yn === 'Y' ? '모집중' : row.rcrt_prgs_yn === 'N' ? '모집마감' : '',
+    recruitmentStatus: status,
     contact: row.prch_cnpl_no || '',
     applyMethod: methods,
     hashTags: '',
@@ -163,7 +399,7 @@ export const mapSpace = (row: Record<string, string>): Space => ({
   id: row.cntr_id || row.id || `${row.cntr_nm}-${row.addr}`,
   name: row.cntr_nm || '등록 창업공간',
   type: row.cntr_type_nm || '센터 유형 확인 필요',
-  region: regionFromText(row.regin_clss || row.addr || ''),
+  region: regionsInText(row.regin_clss || '')[0] || regionsInText(row.addr || '')[0] || '',
   address: row.addr || '주소 정보 준비 중',
   count: row.spce_cnt || '정보 없음',
   intro: stripHtml(row.cntr_intrd_type_nm || ''),
@@ -172,4 +408,5 @@ export const mapSpace = (row: Record<string, string>): Space => ({
   postalCode: row.pstno || '',
   latitude: row.latde || '',
   longitude: row.lgtde || '',
+  buildingId: row.buld_id || '',
 })

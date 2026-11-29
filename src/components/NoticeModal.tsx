@@ -1,18 +1,32 @@
 import { Notice } from '../lib/models'
+
 type Props = { notice: Notice | null; onClose: () => void }
+
 export function NoticeModal({ notice, onClose }: Props) {
   if (!notice) return null
+  const status = notice.status || notice.recruitmentStatus || '공고문 확인'
+  const statusText = notice.statusNote ? `${status} (${notice.statusNote})` : status
+  const regionText = notice.nationwide ? '전국(공통)' : notice.region || '지역 확인'
   return <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
     <section className="modal" role="dialog" aria-modal="true" aria-label="지원사업 상세" onMouseDown={event => event.stopPropagation()}>
       <div className="modal-heading"><div><span className="source-badge">{notice.source}</span><h2>{notice.title}</h2></div><button className="icon-button" onClick={onClose} aria-label="닫기">×</button></div>
+      <div className="card-badges">
+        <span className={`recruitment-status ${notice.status === '모집중' ? 'open' : notice.status === '상시접수' ? 'ongoing' : notice.status === '마감' ? 'closed' : 'check'}`}>{status}</span>
+        {notice.supportType && <span className={`support-badge ${notice.supportType.replace(/[\s/]/g, '-')}`}>{notice.supportType}</span>}
+        {notice.category && <span className="type-badge">{notice.category}</span>}
+        {notice.stages?.map((stage) => <span key={stage} className="stage-badge">{stage}</span>)}
+      </div>
       <div className="detail-grid">
         <p><strong>신청 기간</strong>{notice.period || notice.deadline || '일정 확인 필요'}</p>
-        <p><strong>모집 상태</strong>{notice.recruitmentStatus || '공고문 확인'}</p>
+        <p><strong>모집 상태</strong>{statusText}</p>
+        <p><strong>지역</strong>{regionText}</p>
+        <p><strong>지원 성격</strong>{notice.supportType || '공고문 확인'}</p>
         <p><strong>소관 기관</strong>{notice.agency}</p>
         {notice.department && <p><strong>담당 부서</strong>{notice.department}</p>}
         {notice.integratedName && <p><strong>통합 공고</strong>{notice.integratedName}</p>}
         <p><strong>지원 분야</strong>{notice.category}</p>
         <p><strong>지원 대상</strong>{notice.target}</p>
+        <p><strong>업력 기준</strong>{notice.stages?.length ? notice.stages.join(' · ') : '공고문 확인 필요'}</p>
         <p><strong>우대·창업 기간</strong>{notice.preferred}</p>
       </div>
       <section className="detail-section"><h3>사업 요약</h3><p>{notice.body || '상세 내용은 공고 원문에서 확인해 주세요.'}</p></section>
