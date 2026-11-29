@@ -1,5 +1,6 @@
 /** 브라우저 localStorage 저장소 — 서버 없이 북마크·준비 서류 체크를 영구 보관한다. */
 import type { Notice } from './models'
+import { EMPTY_PROFILE, isProfileEmpty, UserProfile } from './profile'
 
 export type Bookmark = {
   source: string
@@ -101,6 +102,60 @@ export const readProfile = <T extends object>(fallback: T): T => {
 export const writeProfile = (profile: object) => {
   try {
     localStorage.setItem(PROFILE_KEY, JSON.stringify(profile))
+  } catch {
+    /* noop */
+  }
+}
+
+/** 이름을 붙여 저장한 '내 조건' 프로필 */
+export type SavedProfile = {
+  id: string
+  name: string
+  profile: UserProfile
+  updatedAt: number
+}
+
+/** 이름별 프로필 목록 + 현재 선택한 프로필 ID */
+export type ProfileBook = {
+  activeId: string
+  items: SavedProfile[]
+}
+
+const PROFILES_KEY = 'ysa.profiles.v1'
+
+export const EMPTY_PROFILE_BOOK: ProfileBook = { activeId: '', items: [] }
+
+/**
+ * 이름별 프로필 목록을 읽는다.
+ * 이전 버전(ysa.profile.v1 하나만 저장)을 쓰던 브라우저는 그 값을 '내 조건' 프로필 하나로 옮겨 호환을 유지한다.
+ */
+export const readProfileBook = (legacy: UserProfile): ProfileBook => {
+  try {
+    const stored = safeParse<ProfileBook | null>(localStorage.getItem(PROFILES_KEY), null)
+    if (stored && Array.isArray(stored.items)) {
+      const items: SavedProfile[] = stored.items
+        .filter((item) => item && typeof item.name === 'string' && item.profile && typeof item.profile === 'object')
+        .map((item, index) => ({
+          id: typeof item.id === 'string' && item.id ? item.id : `profile-${index}`,
+          name: item.name.trim().slice(0, 20) || `조건 ${index + 1}`,
+          profile: { ...EMPTY_PROFILE, ...item.profile },
+          updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
+        }))
+      const activeId = items.some((item) => item.id === stored.activeId) ? stored.activeId : ''
+      return { activeId, items }
+    }
+  } catch {
+    /* noop */
+  }
+  if (!isProfileEmpty(legacy)) {
+    return { activeId: 'profile-legacy', items: [{ id: 'profile-legacy', name: '내 조건', profile: legacy, updatedAt: Date.now() }] }
+  }
+  return EMPTY_PROFILE_BOOK
+}
+
+export const writeProfileBook = (book: ProfileBook) => {
+  try {
+    localStorage.setItem(PROFILES_KEY, JSON.stringify(book))
   } catch {
     /* noop */
   }

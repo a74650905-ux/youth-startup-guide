@@ -11,7 +11,7 @@ import {
   setProxyUrl as persistProxyUrl,
 } from './lib/api'
 import { compareNotices, daysUntil, groupSpaces, mapBusiness, mapKstartup, mapSpace, normalizeRows, NATIONWIDE_LABEL, Notice, NoticeStatus, Space, SpaceGroup, StageKey, SupportType } from './lib/models'
-import { addBookmark, bookmarkKey, readBookmarks, readChecklist, readProfile, readSettlement, removeBookmark, sortBookmarks, writeChecklist, writeProfile, writeSettlement } from './lib/storage'
+import { addBookmark, bookmarkKey, ProfileBook, readBookmarks, readChecklist, readProfile, readProfileBook, readSettlement, removeBookmark, sortBookmarks, writeChecklist, writeProfile, writeProfileBook, writeSettlement } from './lib/storage'
 import { countEligibility, EligibilityResult, EMPTY_PROFILE, isProfileEmpty, judgeEligibility, UserProfile } from './lib/profile'
 import { NoticeCard } from './components/NoticeCard'
 import { NoticeModal } from './components/NoticeModal'
@@ -19,6 +19,7 @@ import { ProfilePanel } from './components/ProfilePanel'
 import { SettlementChecklist } from './components/SettlementChecklist'
 import { SpaceCard } from './components/SpaceCard'
 import { SpaceModal } from './components/SpaceModal'
+import { WbizPanel } from './components/WbizPanel'
 import { SettingsModal } from './components/SettingsModal'
 import { CautionBox, TipList } from './components/TipList'
 import { APPLICATION_TIPS, ELIGIBILITY_TIPS, SETTLEMENT_TIPS, YOUTH_SCHOOL_CAUTION } from './lib/guides'
@@ -38,7 +39,7 @@ type DataStatus = {
 const stageOptions = ['전체 업력', '예비창업', '초기창업(3년 이내)', '도약기(3~7년)']
 const statusOptions = ['전체 상태', '모집중', '상시접수', '마감']
 const supportOptions: ('' | SupportType)[] = ['', '사업화 자금', '융자/대출', '공간 입주', '교육/멘토링', '행사/네트워크', '기타']
-const ages = ['전체 연령', '만 39세 이하 청년']
+const ages = ['전체 연령', '청년 (만 39세 이하)', '중장년 (만 40세 이상)']
 const fields = ['전체 분야', '자금·금융', '사업화', 'R&D·기술', '교육·멘토링', '공간', '창업지원', '기타']
 const checklistItems = ['사업계획서', '창업기업확인서', '주민등록초본 또는 연령 증빙', '사업자등록증(해당 시)', '발표 자료']
 const PAGE_SIZE = 24
@@ -54,7 +55,11 @@ const matchesStage = (notice: Notice, option: string) => {
   if (!notice.stages?.length) return true
   return false
 }
-const matchesAge = (notice: Notice, age: string) => age === '전체 연령' || hasText(notice, /청년|만.?39세|만.?[1-3][0-9]세/)
+const matchesAge = (notice: Notice, age: string) => {
+  if (age === '전체 연령') return true
+  if (age.startsWith('중장년')) return hasText(notice, /중장년|신중년|만.?4[0-9]세|만.?[5-6][0-9]세|연령\s*제한\s*없|전\s*연령/)
+  return hasText(notice, /청년|만.?39세|만.?[1-3][0-9]세/)
+}
 const matchesStatus = (notice: Notice, option: string) => option === '전체 상태' || notice.status === (option as NoticeStatus)
 const matchesSupport = (notice: Notice, option: string) => !option || notice.supportType === option
 const matchesRegion = (notice: Notice, region: string) => region === '전국' || Boolean(notice.nationwide) || notice.region === region || Boolean(notice.regionTags?.includes(region))
@@ -141,7 +146,13 @@ export default function App() {
   const [bookmarks, setBookmarks] = useState(() => sortBookmarks(readBookmarks()))
   const [tasks, setTasks] = useState<Record<string, boolean>>(() => readChecklist())
   const [settlementTasks, setSettlementTasks] = useState<Record<string, boolean>>(() => readSettlement())
-  const [profile, setProfile] = useState<UserProfile>(() => readProfile<UserProfile>(EMPTY_PROFILE))
+  const [profileBook, setProfileBook] = useState<ProfileBook>(() => readProfileBook(readProfile<UserProfile>(EMPTY_PROFILE)))
+  const [profile, setProfile] = useState<UserProfile>(() => {
+    const legacy = readProfile<UserProfile>(EMPTY_PROFILE)
+    const book = readProfileBook(legacy)
+    const active = book.items.find((item) => item.id === book.activeId)
+    return active ? active.profile : legacy
+  })
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [status, setStatus] = useState<DataStatus>({ mode: 'loading', live: [], stale: [], updatedAt: '', snapshotAt: '' })
@@ -337,9 +348,47 @@ export default function App() {
     writeProfile(next)
   }
 
+  /** 지금 조건을 이름 붙여 저장한다. 같은 이름이면 덮어쓴다. */
+  const saveProfileAs = (name: string) => {
+    const trimmed = name.trim().slice(0, 16)
+    if (!trimmed || isProfileEmpty(profile)) return
+    const existing = profileBook.items.find((item) => item.name === trimmed)
+    const id = existing?.id || `profile-${Date.now().toString(36)}`
+    const items = existing
+      ? profileBook.items.map((item) => (item.id === id ? { ...item, name: trimmed, profile, updatedAt: Date.now() } : item))
+      : [...profileBook.items, { id, name: trimmed, profile, updatedAt: Date.now() }]
+    const next: ProfileBook = { activeId: id, items }
+    setProfileBook(next)
+    writeProfileBook(next)
+    writeProfile(profile)
+  }
+
+  /** 저장한 프로필로 현재 조건을 바로 바꿔 본다. */
+  const selectProfile = (id: string) => {
+    const item = profileBook.items.find((entry) => entry.id === id)
+    if (!item) return
+    setProfile(item.profile)
+    writeProfile(item.profile)
+    const next: ProfileBook = { ...profileBook, activeId: id }
+    setProfileBook(next)
+    writeProfileBook(next)
+  }
+
+  const deleteProfile = (id: string) => {
+    const next: ProfileBook = {
+      activeId: profileBook.activeId === id ? '' : profileBook.activeId,
+      items: profileBook.items.filter((item) => item.id !== id),
+    }
+    setProfileBook(next)
+    writeProfileBook(next)
+  }
+
   const resetProfile = () => {
     setProfile(EMPTY_PROFILE)
     writeProfile(EMPTY_PROFILE)
+    const next: ProfileBook = { ...profileBook, activeId: '' }
+    setProfileBook(next)
+    writeProfileBook(next)
   }
 
   /** 프로필이 입력되어 있을 때만 공고별 3단계 판정을 만든다. */
@@ -389,7 +438,7 @@ export default function App() {
       <header className="site-header">
         <div className="container header-inner">
           <a className="brand" href="#top">
-            청년창업 <span>매칭</span>
+            정부지원사업 <span>창업 매칭</span>
           </a>
           <nav aria-label="주요 메뉴">
             {(['공고 찾기', '창업공간', '내 체크리스트'] as Tab[]).map((item) => (
@@ -403,13 +452,13 @@ export default function App() {
 
       <main id="top" className="container">
         <section className="hero">
-          <p className="eyebrow">YOUTH STARTUP SUPPORT</p>
+          <p className="eyebrow">GOVERNMENT SUPPORT MATCHING</p>
           <h1>
-            내 조건에 맞는 지원사업과
+            내 조건에 맞는 정부지원사업과
             <br />
             창업공간을 한 번에 찾으세요.
           </h1>
-          <p>기업마당·K-Startup 공고와 전국 창업공간 등록센터를 한 화면에서 비교합니다. 모집중(마감 임박순) → 상시접수 → 마감 순으로 정렬됩니다.</p>
+          <p>예비·기창업자, 소상공인, 중장년 누구나 기업마당·K-Startup 공고와 전국 창업공간 등록센터를 한 화면에서 비교합니다. 모집중(마감 임박순) → 상시접수 → 마감 순으로 정렬됩니다.</p>
         </section>
 
         <section className={`data-bar ${status.mode}`} aria-label="데이터 연결 상태">
@@ -461,7 +510,17 @@ export default function App() {
 
         {tab === '공고 찾기' && (
           <>
-            <ProfilePanel profile={profile} counts={eligibilityCounts} onChange={updateProfile} onReset={resetProfile} />
+            <ProfilePanel
+              profile={profile}
+              counts={eligibilityCounts}
+              profiles={profileBook.items}
+              activeProfileId={profileBook.activeId}
+              onChange={updateProfile}
+              onReset={resetProfile}
+              onSaveProfile={saveProfileAs}
+              onSelectProfile={selectProfile}
+              onDeleteProfile={deleteProfile}
+            />
             <section className="filter-panel">
               <div className="section-heading">
                 <div>
@@ -611,6 +670,7 @@ export default function App() {
               <strong className="tabular">{visibleSpaces.length.toLocaleString()}곳</strong>
               <p>같은 센터가 건물·호실 단위로 여러 건 등록된 경우 센터 1곳으로 묶어 보여 줍니다. 입주 조건과 신청 절차는 센터마다 다르니 카드의 상세 보기에서 문의처·건물 목록을 확인하고, 확정 전 센터에 한 번 더 문의해 주세요.</p>
             </div>
+            <WbizPanel region={region} />
             <div className="filters space-filters">
               <label>
                 검색어

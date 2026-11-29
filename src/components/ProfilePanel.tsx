@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   AGE_LIMITS,
   BusinessStatus,
@@ -12,24 +12,48 @@ import {
   resolveBaseDate,
   UserProfile,
 } from '../lib/profile'
+import type { SavedProfile } from '../lib/storage'
 
 type Props = {
   profile: UserProfile
   counts: EligibilityCounts
+  /** 이름을 붙여 저장한 프로필 목록 */
+  profiles: SavedProfile[]
+  /** 지금 불러와 있는 프로필 ID */
+  activeProfileId: string
   onChange: (patch: Partial<UserProfile>) => void
   onReset: () => void
+  onSaveProfile: (name: string) => void
+  onSelectProfile: (id: string) => void
+  onDeleteProfile: (id: string) => void
 }
 
 /** 시·도 목록 (17개 시·도) */
 const SIDO_OPTIONS = REGION_OPTIONS
 
-/** '내 조건' 자가진단 패널 — 만 나이·업력 자동 계산 + 프로필 저장 */
-export function ProfilePanel({ profile, counts, onChange, onReset }: Props) {
+/** '내 조건' 자가진단 패널 — 만 나이·업력 자동 계산 + 이름별 프로필 저장 */
+export function ProfilePanel({ profile, counts, profiles, activeProfileId, onChange, onReset, onSaveProfile, onSelectProfile, onDeleteProfile }: Props) {
+  const [name, setName] = useState('')
   const baseISO = resolveBaseDate(profile.baseDate)
   const age = useMemo(() => (profile.birthDate ? calcAge(profile.birthDate, baseISO) : null), [profile.birthDate, baseISO])
   const businessAge = useMemo(() => (profile.openDate ? calcBusinessAge(profile.openDate, baseISO) : null), [profile.openDate, baseISO])
   const saved = Boolean(profile.birthDate || profile.sido || profile.sigungu || profile.business || profile.employment || profile.openDate)
   const total = counts['지원 가능'] + counts['요건 미충족'] + counts['공고문 확인 필요']
+  const trimmedName = name.trim()
+  const existing = profiles.find((item) => item.name === trimmedName)
+
+  // 칩으로 다른 프로필을 불러오면 이름칸도 그 프로필 이름으로 맞춘다(그대로 저장하면 덮어쓰기).
+  useEffect(() => {
+    const active = profiles.find((item) => item.id === activeProfileId)
+    setName(active ? active.name : '')
+    // 이름을 직접 고치는 중에는 건드리지 않는다 — 프로필 선택이 바뀔 때만 맞춘다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeProfileId])
+
+  const saveCurrent = () => {
+    if (!trimmedName || !saved) return
+    onSaveProfile(trimmedName)
+  }
 
   return (
     <section className="profile-panel" aria-label="내 조건 자가진단">
@@ -41,8 +65,60 @@ export function ProfilePanel({ profile, counts, onChange, onReset }: Props) {
         <span className="tabular">{saved ? `${total.toLocaleString()}건 판정` : '입력 전'}</span>
       </div>
       <p className="profile-lead">
-        생년월일·지역·사업자등록·재직 여부를 넣으면 <strong>만 나이와 업력이 자동 계산</strong>되고, 공고마다 <strong>지원 가능 / 요건 미충족 / 공고문 확인 필요</strong> 배지가 붙습니다. 입력값은 이 브라우저에만 저장되고 서버로 보내지 않습니다.
+        예비창업자·기창업자·소상공인·중장년 누구나 생년월일·지역·사업자등록·재직 여부를 넣으면 <strong>만 나이와 업력이 자동 계산</strong>되고, 공고마다 <strong>지원 가능 / 요건 미충족 / 공고문 확인 필요</strong> 배지가 붙습니다. 입력값은 이 브라우저에만 저장되고 서버로 보내지 않습니다.
       </p>
+
+      <div className="profile-book">
+        <div className="profile-book-head">
+          <h3>이름별 내 조건</h3>
+          <p>이름을 넣어 저장해 두면 칩을 한 번 눌러 다른 사람 조건으로 바로 바꿔 볼 수 있습니다. 저장한 프로필도 이 브라우저에만 남습니다.</p>
+        </div>
+        <div className="profile-book-form">
+          <label>
+            프로필 이름
+            <input
+              className="profile-name"
+              type="text"
+              value={name}
+              maxLength={16}
+              placeholder="예: 현석, 테스트기창업"
+              onChange={(event) => setName(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  saveCurrent()
+                }
+              }}
+            />
+          </label>
+          <button className="outline-button save-profile" onClick={saveCurrent} disabled={!trimmedName || !saved}>
+            {existing ? '덮어쓰기' : '현재 조건 저장'}
+          </button>
+        </div>
+        {profiles.length ? (
+          <div className="profile-chips" role="group" aria-label="저장한 내 조건 프로필">
+            {profiles.map((item) => {
+              const active = item.id === activeProfileId
+              const memo = [item.profile.business === '기창업' ? '기창업' : item.profile.business === '예비창업' ? '예비창업' : '', item.profile.sido]
+                .filter(Boolean)
+                .join(' · ')
+              return (
+                <span className={`profile-chip${active ? ' active' : ''}`} key={item.id} data-profile-id={item.id} data-profile-name={item.name}>
+                  <button type="button" className="profile-chip-button" aria-pressed={active} title={`${item.name} 조건 불러오기`} onClick={() => onSelectProfile(item.id)}>
+                    <span className="profile-chip-name">{item.name}</span>
+                    <span className="profile-chip-meta">{memo || '조건'}</span>
+                  </button>
+                  <button type="button" className="profile-chip-remove" aria-label={`${item.name} 삭제`} title={`${item.name} 삭제`} onClick={() => onDeleteProfile(item.id)}>
+                    ×
+                  </button>
+                </span>
+              )
+            })}
+          </div>
+        ) : (
+          <p className="profile-book-empty">저장한 프로필이 없습니다. 위에 이름을 넣고 저장해 보세요.</p>
+        )}
+      </div>
 
       <div className="profile-grid">
         <label>
@@ -132,7 +208,7 @@ export function ProfilePanel({ profile, counts, onChange, onReset }: Props) {
 
       {age && (
         <details className="cutoff-box" open>
-          <summary>2026년 청년 기준(만 나이)으로 내 위치 확인</summary>
+          <summary>연령 기준(만 나이)으로 내 위치 확인</summary>
           <table className="cutoff-table">
             <thead>
               <tr>

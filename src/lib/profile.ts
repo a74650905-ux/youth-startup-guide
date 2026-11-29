@@ -133,7 +133,11 @@ export const formatBusinessAge = (age: BusinessAgeInfo) =>
 
 /* ────────────────────────── 공고 기준 읽기 ────────────────────────── */
 
-const noticeText = (notice: Notice) => `${notice.title} ${notice.target} ${notice.preferred} ${notice.body.slice(0, 1500)}`
+/**
+ * 판정에 쓰는 공고 문구. 제목·대상·우대 문구는 서로 다른 칸이라 구분자로 끊는다.
+ * (구분자 없이 이어 붙이면 "예비창업자" + "만 20세 미만" 이 "예비창업자 만"으로 읽혀 전용 공고로 오판된다)
+ */
+const noticeText = (notice: Notice) => [notice.title, notice.target, notice.preferred, notice.body.slice(0, 1500)].filter(Boolean).join(' | ')
 
 type AgeBounds = { min: number | null; max: number | null; ambiguous: string }
 
@@ -196,6 +200,63 @@ const EMPLOYMENT_EXCLUDES: { pattern: RegExp; label: string }[] = [
 const firstMatch = (text: string, pattern: RegExp) => {
   const found = pattern.exec(text)
   return found ? found[0].replace(/\s+/g, ' ').trim() : ''
+}
+
+/* ────────────────────────── '예비창업자 전용' 판정 ────────────────────────── */
+
+/**
+ * 예비창업자 외 다른 창업·기업 대상.
+ * 대상에 이 중 하나라도 함께 적혀 있으면 '예비창업자 전용'으로 단정하지 않는다.
+ * 예) "- 3년미만 초기창업기업 - 예비창업자", "창업 후 7년 미만 중소기업 또는 예비창업자"
+ */
+const OTHER_BUSINESS_TARGET_SOURCE =
+  '초기\\s*창업\\s*기업|창업\\s*기업|기\\s*창업|중소\\s*기업|소상\\s*공인|재\\s*창업|스타트업|벤처\\s*기업|법인\\s*사업자|개인\\s*사업자|\\d{1,2}\\s*년\\s*(?:미만|이하|이내|이상|초과)'
+const OTHER_BUSINESS_TARGET_PATTERN = new RegExp(`(?:${OTHER_BUSINESS_TARGET_SOURCE})`)
+
+/**
+ * '예비창업자 단독 제한'으로 읽을 수 있는 표기.
+ * `예비창업자 만 20세 미만`처럼 뒤에 나이(숫자)가 오는 '만'은 제한 표현이 아니므로 제외한다.
+ */
+const PRE_STARTUP_ONLY_PATTERNS: RegExp[] = [
+  /예비\s*창업(?:자)?\s*(?:전용|한정|에\s*한|만(?!\s*\d))/,
+  /사업자\s*(?:등록)?\s*미\s*보유자?\s*(?:만|전용|한정)/,
+  /사업자등록(?:이|을)?\s*없는\s*(?:분|자|사람)\s*(?:만|전용|한정)/,
+]
+
+/** 다른 대상 문구가 '…제외'로 쓰인 경우(예: "기창업자 제외")는 대상이 아니라 배제 조건이므로 건너뛴다. */
+const CO_TARGET_EXCLUSION_TAIL = /(제외|불가|대상\s*아님|신청할\s*수\s*없|지원\s*불가)/
+
+const findCoTarget = (text: string): string => {
+  const pattern = new RegExp(OTHER_BUSINESS_TARGET_SOURCE, 'g')
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(text)) !== null) {
+    const tail = text.slice(match.index, match.index + match[0].length + 14)
+    if (CO_TARGET_EXCLUSION_TAIL.test(tail)) continue
+    return match[0].replace(/\s+/g, ' ').trim()
+  }
+  return ''
+}
+
+export type PreStartupOnlyRead = {
+  /** 예비창업자 단독 제한이 명확한지 */
+  only: boolean
+  /** '전용'으로 읽은 문구 */
+  phrase: string
+  /** 전용 판정을 막은 다른 대상 문구 */
+  coTarget: string
+}
+
+/**
+ * 공고가 '예비창업자 전용'인지 읽는다.
+ * 단독 제한 표기가 있어도 초기창업기업·중소기업·소상공인·N년 미만 같은 다른 대상이 함께 적혀 있으면 only=false.
+ */
+export const readPreStartupOnly = (text: string): PreStartupOnlyRead => {
+  const found = PRE_STARTUP_ONLY_PATTERNS.map((pattern) => pattern.exec(text)).find((match) => Boolean(match))
+  if (!found) return { only: false, phrase: '', coTarget: '' }
+  const phrase = found[0].replace(/\s+/g, ' ').trim()
+  const coTarget = findCoTarget(text)
+  if (coTarget) return { only: false, phrase, coTarget }
+  return { only: true, phrase, coTarget: '' }
 }
 
 /* ────────────────────────── 3단계 판정 ────────────────────────── */
@@ -291,11 +352,14 @@ export const judgeEligibility = (notice: Notice, profile: UserProfile): Eligibil
       checks.push({ key: '업력', level: 'none', text: '공고 데이터에 예비창업·기창업 구분이 표기되지 않았습니다.' })
     }
   } else {
-    const reserved = firstMatch(text, /예비\s*창업(자)?\s*(만|전용|한정|에\s*한)/)
-    const maxYears = /(?:업력|창업)\s*(\d{1,2})\s*년\s*(미만|이하|이내)/.exec(text)
+    const preStartupOnly = readPreStartupOnly(text)
+    // "3년미만 초기창업기업"처럼 대상 문구 안에 붙은 업력 기준도 함께 읽는다.
+    const maxYears =
+      /(?:업력|창업)\s*(\d{1,2})\s*년\s*(미만|이하|이내)/.exec(text) ||
+      /(\d{1,2})\s*년\s*(미만|이하|이내)\s*(?:의\s*)?(?:초기\s*)?(?:창업\s*기업|기업|스타트업|소상\s*공인)/.exec(text)
     const minYears = /(?:업력|창업)\s*(\d{1,2})\s*년\s*(이상|초과)/.exec(text)
-    if (reserved) {
-      checks.push({ key: '업력', level: 'fail', text: `공고가 예비창업자 전용으로 보입니다("${reserved}").` })
+    if (preStartupOnly.only) {
+      checks.push({ key: '업력', level: 'fail', text: `공고가 예비창업자 전용으로 보입니다("${preStartupOnly.phrase}").` })
     } else if (!profile.openDate || !businessAge) {
       checks.push({ key: '업력', level: 'unknown', text: '개업일을 입력하면 업력 기준(예: 3년 이내)과 비교합니다.' })
     } else if (businessAge.future) {
@@ -316,6 +380,12 @@ export const judgeEligibility = (notice: Notice, profile: UserProfile): Eligibil
       }
     } else if (notice.stages?.length && !notice.stages.includes('예비창업')) {
       checks.push({ key: '업력', level: 'none', text: `공고 업력 구분은 ${notice.stages.join('·')}이며, 구체적 업력 기준은 공고문 확인이 필요합니다.` })
+    } else if (preStartupOnly.phrase) {
+      checks.push({
+        key: '업력',
+        level: 'unknown',
+        text: `공고에 예비창업자 조건("${preStartupOnly.phrase}")이 있지만 ${preStartupOnly.coTarget} 등 다른 대상도 함께 적혀 있어 예비창업자 전용으로 단정하지 않습니다.`,
+      })
     } else {
       checks.push({ key: '업력', level: 'none', text: '공고 데이터에 업력 기준이 표기되지 않았습니다.' })
     }

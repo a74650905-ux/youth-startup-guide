@@ -36,7 +36,7 @@ await build({
 // 라이브러리 단위 검증용 번들 (분할 재시도·지원 성격 분류·날짜 계산)
 const libPath = path.join(root, '.cache', 'lib-bundle.mjs')
 await build({
-  stdin: { contents: "export * from './src/lib/models'\nexport * from './src/lib/api'", resolveDir: root, loader: 'ts' },
+  stdin: { contents: "export * from './src/lib/models'\nexport * from './src/lib/api'\nexport * from './src/lib/profile'", resolveDir: root, loader: 'ts' },
   bundle: true,
   format: 'esm',
   platform: 'node',
@@ -58,7 +58,7 @@ const check = (name, ok, detail = '') => {
   console.log(`${ok ? '✅' : '❌'} ${name}${detail ? ` — ${detail}` : ''}`)
 }
 
-function buildDom({ proxyUrl } = {}) {
+function buildDom({ proxyUrl, seed } = {}) {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
     url: 'http://127.0.0.1:8765/youth-startup-pages/',
     runScripts: 'outside-only',
@@ -66,6 +66,7 @@ function buildDom({ proxyUrl } = {}) {
   })
   const { window } = dom
   if (proxyUrl !== undefined) window.localStorage.setItem('ysa.proxyUrl.v1', proxyUrl)
+  if (seed) Object.entries(seed).forEach(([key, value]) => window.localStorage.setItem(key, value))
 
   window.Response = Response
   window.Request = Request
@@ -333,6 +334,123 @@ const setInput = (win, selector, value) => {
   check('자가진단: 초기화하면 배지도 사라짐', doc.querySelectorAll('.notice-card .eligibility-badge').length === 0)
   check('자가진단: 초기화하면 저장값도 비워짐', (JSON.parse(window.localStorage.getItem('ysa.profile.v1') || '{}').sido || '') === '')
 
+  /* 1-7e. 앱 제목·대상 범위 (정부지원사업 · 창업 매칭 / 예비·기창업·소상공인·중장년) */
+  const htmlSource = fs.readFileSync('index.html', 'utf8')
+  check('제목: <title> 이 "정부지원사업 · 창업 매칭"', /<title>\s*정부지원사업 · 창업 매칭\s*<\/title>/.test(htmlSource), (htmlSource.match(/<title>([^<]*)<\/title>/) || [])[1] || '')
+  const brandText = doc.querySelector('.brand')?.textContent?.replace(/\s+/g, ' ').trim() || ''
+  check('제목: 상단 헤더 로고가 "정부지원사업 창업 매칭"', brandText.includes('정부지원사업') && brandText.includes('창업 매칭'), brandText)
+  const heroText = doc.querySelector('.hero')?.textContent?.replace(/\s+/g, ' ') || ''
+  check('범위: 첫 화면 문구에 예비·기창업자·소상공인·중장년 안내', ['예비·기창업자', '소상공인', '중장년'].every((word) => heroText.includes(word)), heroText.slice(0, 90))
+  const profileLeadText = doc.querySelector('.profile-lead')?.textContent?.replace(/\s+/g, ' ') || ''
+  check('범위: 내 조건 설명에 소상공인·중장년 포함', profileLeadText.includes('소상공인') && profileLeadText.includes('중장년'), profileLeadText.slice(0, 80))
+  const ageOptions = [...doc.querySelectorAll('.filters label')].find((node) => node.textContent.includes('연령'))?.querySelectorAll('option')
+  const ageOptionTexts = ageOptions ? [...ageOptions].map((node) => node.textContent.trim()) : []
+  check('범위: 연령 필터에 청년·중장년 선택지', ageOptionTexts.some((text) => text.includes('청년')) && ageOptionTexts.some((text) => text.includes('중장년')), ageOptionTexts.join(' / '))
+
+  /* 1-7f. 이름별 '내 조건' 멀티 프로필 — 저장·칩 전환·덮어쓰기·삭제·새로고침 유지 */
+  const chipNames = () => [...doc.querySelectorAll('.profile-chip-name')].map((node) => node.textContent.trim())
+  const clickChip = (name) => {
+    const button = [...doc.querySelectorAll('.profile-chip-button')].find((node) => node.textContent.includes(name))
+    button?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    return Boolean(button)
+  }
+  const clickSave = () => {
+    const button = doc.querySelector('.save-profile')
+    button?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    return Boolean(button)
+  }
+  check('프로필: 저장 전에는 빈 안내 문구', (doc.querySelector('.profile-book-empty')?.textContent || '').includes('저장한 프로필이 없습니다'))
+  setInput(window, '.profile-birth', '2003-06-23')
+  setInput(window, '.profile-base', '2026-11-29')
+  chooseSelect(window, '시·도', '경기')
+  setInput(window, '.profile-sigungu', '양주시')
+  setInput(window, '.profile-name', '현석')
+  await sleep(300)
+  clickSave()
+  await sleep(400)
+  const book1 = JSON.parse(window.localStorage.getItem('ysa.profiles.v1') || '{}')
+  check(
+    '프로필: 이름을 붙여 저장하면 localStorage(ysa.profiles.v1)에 남음',
+    book1.items?.length === 1 && book1.items[0].name === '현석' && book1.items[0].profile.birthDate === '2003-06-23' && book1.activeId === book1.items[0].id,
+    JSON.stringify(book1).slice(0, 140),
+  )
+  check('프로필: 저장한 이름이 칩 버튼으로 표시', chipNames().length === 1 && chipNames()[0] === '현석', chipNames().join(' / '))
+  check('프로필: 기존 ysa.profile.v1 도 함께 유지(호환)', JSON.parse(window.localStorage.getItem('ysa.profile.v1') || '{}').birthDate === '2003-06-23', window.localStorage.getItem('ysa.profile.v1') || '')
+
+  setInput(window, '.profile-birth', '1980-04-01')
+  chooseSelect(window, '사업자등록', '기창업')
+  await sleep(300)
+  setInput(window, '.profile-open', '2024-03-01')
+  setInput(window, '.profile-name', '테스트기창업')
+  await sleep(300)
+  clickSave()
+  await sleep(400)
+  check('프로필: 두 번째 프로필 저장 → 칩 2개', chipNames().length === 2 && chipNames().includes('테스트기창업'), chipNames().join(' / '))
+  check('프로필: 저장 직후 현재 프로필이 활성으로 표시', doc.querySelectorAll('.profile-chip.active').length === 1 && (doc.querySelector('.profile-chip.active')?.textContent || '').includes('테스트기창업'))
+
+  clickChip('현석')
+  await sleep(400)
+  check(
+    '프로필: 칩 클릭 한 번으로 그 사람 조건으로 전환(생년월일·지역)',
+    doc.querySelector('.profile-birth')?.value === '2003-06-23' && doc.querySelector('.profile-sido')?.value === '경기' && doc.querySelector('.profile-sigungu')?.value === '양주시',
+    `${doc.querySelector('.profile-birth')?.value} / ${doc.querySelector('.profile-sido')?.value}`,
+  )
+  check('프로필: 전환한 칩이 활성 표시', (doc.querySelector('.profile-chip.active')?.textContent || '').includes('현석'))
+  check('프로필: 전환값이 ysa.profile.v1 에도 반영', JSON.parse(window.localStorage.getItem('ysa.profile.v1') || '{}').birthDate === '2003-06-23')
+
+  /* 같은 이름으로 다시 저장하면 덮어쓰기 */
+  setInput(window, '.profile-sigungu', '의정부시')
+  await sleep(250)
+  const overwriteLabel = doc.querySelector('.save-profile')?.textContent?.trim() || ''
+  check('프로필: 같은 이름이면 버튼이 "덮어쓰기"로 바뀜', overwriteLabel === '덮어쓰기', overwriteLabel)
+  clickSave()
+  await sleep(400)
+  const book2 = JSON.parse(window.localStorage.getItem('ysa.profiles.v1') || '{}')
+  check(
+    '프로필: 덮어쓰면 항목이 늘지 않고 값만 바뀜',
+    book2.items.length === 2 && book2.items.find((item) => item.name === '현석')?.profile.sigungu === '의정부시',
+    book2.items.map((item) => `${item.name}:${item.profile.sigungu}`).join(' / '),
+  )
+
+  /* 삭제(×) */
+  const removeButton = [...doc.querySelectorAll('.profile-chip-remove')].find((node) => node.getAttribute('aria-label')?.includes('테스트기창업'))
+  removeButton?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  await sleep(400)
+  const book3 = JSON.parse(window.localStorage.getItem('ysa.profiles.v1') || '{}')
+  check('프로필: × 로 삭제하면 칩과 저장값에서 빠짐', chipNames().length === 1 && chipNames()[0] === '현석' && book3.items.length === 1, chipNames().join(' / '))
+
+  /* 새로고침 유지 — localStorage 를 그대로 옮긴 새 DOM 으로 확인 */
+  const seed = {}
+  for (let index = 0; index < window.localStorage.length; index += 1) {
+    const key = window.localStorage.key(index)
+    seed[key] = window.localStorage.getItem(key)
+  }
+  const reloaded = buildDom({ seed })
+  await waitFor(() => ready(reloaded), 20000)
+  await sleep(700)
+  const reloadDoc = reloaded.window.document
+  const reloadChips = [...reloadDoc.querySelectorAll('.profile-chip-name')].map((node) => node.textContent.trim())
+  check('프로필: 새로고침해도 저장한 프로필이 그대로', reloadChips.length === 1 && reloadChips[0] === '현석', reloadChips.join(' / '))
+  check(
+    '프로필: 새로고침해도 선택한 프로필 값으로 시작',
+    reloadDoc.querySelector('.profile-birth')?.value === '2003-06-23' && reloadDoc.querySelector('.profile-sigungu')?.value === '의정부시' && (reloadDoc.querySelector('.profile-chip.active')?.textContent || '').includes('현석'),
+    `${reloadDoc.querySelector('.profile-birth')?.value} / ${reloadDoc.querySelector('.profile-sigungu')?.value}`,
+  )
+  reloaded.window.close()
+
+  /* 예전 버전(ysa.profile.v1 하나만) 사용자는 '내 조건' 프로필로 옮겨진다 */
+  const migrated = buildDom({ seed: { 'ysa.profile.v1': JSON.stringify({ birthDate: '1995-02-11', sido: '서울', business: '예비창업' }) } })
+  await waitFor(() => ready(migrated), 20000)
+  await sleep(700)
+  const migratedDoc = migrated.window.document
+  const migratedChips = [...migratedDoc.querySelectorAll('.profile-chip-name')].map((node) => node.textContent.trim())
+  check('프로필: 기존 ysa.profile.v1 만 있으면 "내 조건" 칩으로 이전', migratedChips.length === 1 && migratedChips[0] === '내 조건', migratedChips.join(' / '))
+  check('프로필: 이전된 프로필 값이 그대로', migratedDoc.querySelector('.profile-birth')?.value === '1995-02-11' && migratedDoc.querySelector('.profile-sido')?.value === '서울', migratedDoc.querySelector('.profile-birth')?.value || '')
+  migrated.window.close()
+
+  /* 자가진단 초기화는 저장한 프로필을 지우지 않는다 */
+  await sleep(200)
+
   const firstDetailButton = [...doc.querySelectorAll('.notice-card .card-actions button')].find((b) => b.textContent.includes('상세'))
   firstDetailButton?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
   await sleep(300)
@@ -394,6 +512,29 @@ const setInput = (win, selector, value) => {
   check('창업공간: 상세 모달에 건물·호실 목록', modalText.includes('건물·호실'), doc.querySelector('.place-list')?.textContent?.replace(/\s+/g, ' ').slice(0, 60) || '')
   check('창업공간: 상세 모달에 입주 전 업종·주소 확인 안내', modalText.includes('업종') && modalText.includes('주소 이전'))
   check('창업공간: API에 없는 값은 "기관 문의 필요"로 안내', modalText.includes('기관 문의 필요'))
+
+  /* 1-9b. 여성기업종합지원센터(WBIZ) 안내 */
+  const wbiz = doc.querySelector('.wbiz-panel')
+  check('WBIZ: 창업공간 탭에 안내 블록 표시', Boolean(wbiz) && (wbiz.textContent || '').includes('여성기업종합지원센터(WBIZ)'), (wbiz?.querySelector('h3')?.textContent || '').trim())
+  check('WBIZ: 공공데이터에 없는 이유를 안내', (wbiz?.querySelector('.wbiz-note')?.textContent || '').includes('빠져 있어'), (wbiz?.querySelector('.wbiz-note')?.textContent || '').slice(0, 50))
+  const wbizLink = wbiz?.querySelector('a.wbiz-link')
+  check(
+    'WBIZ: 바로가기 링크가 https://www.wbiz.or.kr/biz/center.do',
+    wbizLink?.getAttribute('href') === 'https://www.wbiz.or.kr/biz/center.do' && wbizLink?.getAttribute('target') === '_blank',
+    wbizLink?.getAttribute('href') || '',
+  )
+  const wbizRows = [...(wbiz?.querySelectorAll('.wbiz-list li') || [])]
+  check('WBIZ: 지역센터 18곳 목록', wbizRows.length === 18, `${wbizRows.length}곳`)
+  const wbizText = (wbiz?.textContent || '').replace(/\s+/g, ' ')
+  check('WBIZ: 중앙센터·경기북부센터(양주) 연락처·주소 포함', wbizText.includes('02-369-0943') && wbizText.includes('031-868-8316') && wbizText.includes('양주시 옥정로 204'), '')
+  const wbizCenterNames = ['중앙센터', '서울센터', '인천센터', '경기센터', '경기북부센터', '강원센터', '대전센터', '충북센터', '세종충남센터', '부산센터', '울산센터', '경남센터', '대구센터', '전북센터', '전남센터', '광주센터', '경북센터', '제주센터']
+  check('WBIZ: 18개 센터 이름이 모두 표시', wbizCenterNames.every((name) => wbizRows.some((row) => row.getAttribute('data-center') === name)), `${wbizRows.map((row) => row.getAttribute('data-center')).length}개`)
+  chooseSelect(window, '지역', '경기')
+  await sleep(400)
+  const highlighted = [...doc.querySelectorAll('.wbiz-list li.is-region')].map((row) => row.getAttribute('data-center'))
+  check('WBIZ: 지역 필터(경기)에 해당 센터 강조', highlighted.includes('경기센터') && highlighted.includes('경기북부센터'), highlighted.join(' · '))
+  chooseSelect(window, '지역', '전국')
+  await sleep(300)
   dom.window.close()
 }
 
@@ -448,6 +589,40 @@ const setInput = (win, selector, value) => {
   check('지원 성격: 제목이 교육·멘토링인 공고가 "공간 입주"로 분류되지 않음', misclassified.length === 0, `${misclassified.length}건 ${misclassified.slice(0, 2).map((notice) => notice.title).join(' / ')}`)
   const supportSpread = new Set(allNotices.map((notice) => notice.supportType))
   check('지원 성격: 5가지 성격이 모두 구분됨', supportSpread.size >= 5, [...supportSpread].join(' · '))
+
+  /* '예비창업자 전용' 오판 보정 */
+  const startupProfile = { birthDate: '1980-04-01', baseDate: '2026-11-29', sido: '경기', sigungu: '양주시', business: '기창업', openDate: '2024-03-01', employment: '미취업' }
+  const hufs = allNotices.find((notice) => notice.title.includes('한국외대 창업보육센터 입주기업'))
+  const hufsJudge = hufs ? lib.judgeEligibility(hufs, startupProfile) : null
+  const hufsStage = hufsJudge?.checks.find((entry) => entry.key === '업력')
+  check(
+    '오판 보정: 한국외대 공고가 기창업자에게 "예비창업자 전용" 미충족으로 판정되지 않음',
+    Boolean(hufsJudge) && !hufsJudge.checks.some((entry) => entry.text.includes('예비창업자 전용')) && hufsJudge.level !== '요건 미충족',
+    hufsJudge ? `${hufsJudge.level} / ${hufsJudge.reason}` : '공고 없음',
+  )
+  check('오판 보정: 대상에 붙은 업력 3년 미만 기준을 읽어 "해당"으로 판정', hufsStage?.level === 'ok' && /3년 미만/.test(hufsStage.text), `${hufsStage?.level}: ${hufsStage?.text}`)
+  const ageTail = lib.readPreStartupOnly('예비창업자 만 20세 미만,만 20세 이상 ~ 만 39세 이하')
+  check('오판 보정: "예비창업자"+"만 20세"가 붙어 있어도 전용으로 읽지 않음', ageTail.only === false, `only=${ageTail.only} phrase="${ageTail.phrase}"`)
+  const mixedCoTarget = lib.readPreStartupOnly('예비창업자 전용 트랙 | 창업 후 7년 미만 중소기업 트랙')
+  check('오판 보정: 다른 창업·기업 대상이 함께 명시되면 전용 아님', mixedCoTarget.only === false && mixedCoTarget.coTarget.length > 0, `only=${mixedCoTarget.only} / 막은 대상=${mixedCoTarget.coTarget}`)
+  const excludedCoTarget = lib.readPreStartupOnly('예비창업자 전용 | 기창업자 제외')
+  check('오판 보정: "기창업자 제외"는 다른 대상이 아니라 배제 조건으로 처리', excludedCoTarget.only === true, `only=${excludedCoTarget.only} / phrase=${excludedCoTarget.phrase}`)
+  const onlyTarget = lib.readPreStartupOnly('2027년 예비창업자 전용 사업화 자금 | 예비창업자만 신청 가능 | 사업자등록이 없는 예비창업자만 신청할 수 있습니다.')
+  check('오판 보정: 단독 제한이 명확할 때만 전용으로 판정', onlyTarget.only === true, `phrase="${onlyTarget.phrase}"`)
+  const onlyNotice = lib.mapKstartup({
+    pbanc_sn: 'TEST-ONLY',
+    biz_pbanc_nm: '2027년 예비창업자 전용 사업화 자금 지원',
+    aply_trgt_ctnt: '예비창업자만 신청 가능',
+    pbanc_ctnt: '사업자등록이 없는 예비창업자만 신청할 수 있습니다.',
+    biz_enyy: '예비창업자',
+  })
+  const onlyJudge = lib.judgeEligibility(onlyNotice, startupProfile)
+  check('오판 보정: 진짜 예비창업자 전용은 기창업자에게 요건 미충족 유지', onlyJudge.level === '요건 미충족' && onlyJudge.reason.includes('예비창업자 전용'), onlyJudge.reason)
+  const falsePreStartup = allNotices.filter((notice) => {
+    const result = lib.judgeEligibility(notice, startupProfile)
+    return Boolean(result) && result.reason.includes('예비창업자 전용')
+  })
+  check('오판 보정: 폴백 공보 전체에서 기창업자 기준 오판 0건', falsePreStartup.length === 0, `${falsePreStartup.length}건 ${falsePreStartup.slice(0, 2).map((notice) => notice.title).join(' / ')}`)
 }
 
 /* ── 2단계: Worker 프록시 경유 실시간 ─────────────────── */
