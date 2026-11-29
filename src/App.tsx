@@ -10,13 +10,15 @@ import {
   normalizeProxyUrl,
   setProxyUrl as persistProxyUrl,
 } from './lib/api'
-import { compareNotices, mapBusiness, mapKstartup, mapSpace, normalizeRows, NATIONWIDE_LABEL, Notice, NoticeStatus, Space, StageKey, SupportType } from './lib/models'
+import { compareNotices, groupSpaces, mapBusiness, mapKstartup, mapSpace, normalizeRows, NATIONWIDE_LABEL, Notice, NoticeStatus, Space, SpaceGroup, StageKey, SupportType } from './lib/models'
 import { addBookmark, bookmarkKey, readBookmarks, readChecklist, removeBookmark, sortBookmarks, writeChecklist } from './lib/storage'
 import { NoticeCard } from './components/NoticeCard'
 import { NoticeModal } from './components/NoticeModal'
 import { SpaceCard } from './components/SpaceCard'
 import { SpaceModal } from './components/SpaceModal'
 import { SettingsModal } from './components/SettingsModal'
+import { CautionBox, TipList } from './components/TipList'
+import { APPLICATION_TIPS, ELIGIBILITY_TIPS, SETTLEMENT_TIPS, YOUTH_SCHOOL_CAUTION } from './lib/guides'
 
 type Tab = '공고 찾기' | '창업공간' | '내 체크리스트'
 type SourceKey = 'business' | 'kstartup' | 'spaces'
@@ -141,7 +143,7 @@ export default function App() {
   const [spaceType, setSpaceType] = useState('전체 유형')
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<Notice | null>(null)
-  const [selectedSpace, setSelectedSpace] = useState<Space | null>(null)
+  const [selectedSpace, setSelectedSpace] = useState<SpaceGroup | null>(null)
   const [localLimit, setLocalLimit] = useState(PAGE_SIZE)
   const [commonLimit, setCommonLimit] = useState(PAGE_SIZE)
   const [spaceLimit, setSpaceLimit] = useState(PAGE_SIZE)
@@ -223,6 +225,9 @@ export default function App() {
     setSpaceLimit(PAGE_SIZE)
   }, [region, spaceType, tab, query])
 
+  /** 창업공간 API는 같은 센터를 건물·호실 단위로 여러 행 내려 준다 → 센터 단위로 묶는다. */
+  const spaceGroups = useMemo(() => groupSpaces(spaces), [spaces])
+
   const regions = useMemo(() => {
     const found = new Set<string>()
     notices.forEach((notice) => {
@@ -230,7 +235,7 @@ export default function App() {
       const tags = notice.regionTags?.length ? notice.regionTags : notice.region && notice.region !== NATIONWIDE_LABEL ? [notice.region] : []
       tags.forEach((tag) => found.add(tag))
     })
-    spaces.forEach((space) => space.region && found.add(space.region))
+    spaceGroups.forEach((space) => space.region && found.add(space.region))
     const order = ['서울', '부산', '대구', '인천', '광주', '대전', '울산', '세종', '경기', '강원', '충북', '충남', '전북', '전남', '경북', '경남', '제주']
     const sorted = [...found].sort((a, b) => {
       const left = order.indexOf(a)
@@ -238,9 +243,10 @@ export default function App() {
       return (left === -1 ? 99 : left) - (right === -1 ? 99 : right)
     })
     return ['전국', ...sorted]
-  }, [notices, spaces])
+  }, [notices, spaceGroups])
 
   const keyword = query.trim().toLowerCase()
+  const schoolQuery = /사관학교/.test(keyword)
 
   /** 필터를 모두 적용한 결과 (지역은 지역 한정/전국 공통을 나눠 그리므로 여기서는 '지역 관련'까지만 본다). */
   const matchedNotices = useMemo(
@@ -265,13 +271,16 @@ export default function App() {
 
   const visibleSpaces = useMemo(
     () =>
-      spaces.filter(
+      spaceGroups.filter(
         (space) =>
           (region === '전국' || space.region === region) &&
           (spaceType === '전체 유형' || space.type === spaceType) &&
-          (!keyword || `${space.name} ${space.address} ${space.type} ${space.intro}`.toLowerCase().includes(keyword)),
+          (!keyword ||
+            `${space.name} ${space.address} ${space.type} ${space.intro} ${space.places.map((place) => `${place.building} ${place.address}`).join(' ')}`
+              .toLowerCase()
+              .includes(keyword)),
       ),
-    [spaces, region, spaceType, keyword],
+    [spaceGroups, region, spaceType, keyword],
   )
 
   const savedKeys = useMemo(() => new Set(bookmarks.map((bookmark) => bookmarkKey(bookmark.source, bookmark.noticeId))), [bookmarks])
@@ -323,11 +332,11 @@ export default function App() {
   const statusMessage = (() => {
     if (status.mode === 'loading') return '공고와 창업공간을 불러오고 있습니다.'
     if (status.mode === 'live')
-      return `기업마당 ${businessCount.toLocaleString()}건 · K-Startup ${kstartupCount.toLocaleString()}건 · 창업공간 ${spaces.length.toLocaleString()}곳을 data.go.kr 에서 방금 받았습니다. (전국 공통 ${nationwideCount.toLocaleString()}건 포함)`
+      return `기업마당 ${businessCount.toLocaleString()}건 · K-Startup ${kstartupCount.toLocaleString()}건 · 창업공간 ${spaceGroups.length.toLocaleString()}개 센터(등록 ${spaces.length.toLocaleString()}건)를 data.go.kr 에서 방금 받았습니다. (전국 공통 ${nationwideCount.toLocaleString()}건 포함)`
     if (status.mode === 'partial')
       return `실시간: ${status.live.map((key) => sourceName[key]).join(', ') || '없음'} / 저장 데이터: ${status.stale.map((key) => sourceName[key]).join(', ')}`
     if (status.mode === 'fallback')
-      return `Worker 주소가 연결되지 않아 ${formatStamp(status.snapshotAt) || '미리 받아 둔'} 스냅숏으로 보여 줍니다. (기업마당 ${businessCount.toLocaleString()} · K-Startup ${kstartupCount.toLocaleString()} · 창업공간 ${spaces.length.toLocaleString()})`
+      return `Worker 주소가 연결되지 않아 ${formatStamp(status.snapshotAt) || '미리 받아 둔'} 스냅숏으로 보여 줍니다. (기업마당 ${businessCount.toLocaleString()} · K-Startup ${kstartupCount.toLocaleString()} · 창업공간 ${spaceGroups.length.toLocaleString()}개 센터)`
     return '표시할 데이터가 없습니다. 데이터 연결 설정에서 Worker 주소를 넣어 주세요.'
   })()
 
@@ -403,7 +412,8 @@ export default function App() {
           </div>
           <div>
             <span>창업공간</span>
-            <strong className="tabular">{spaces.length.toLocaleString()}</strong>
+            <strong className="tabular">{spaceGroups.length.toLocaleString()}</strong>
+            <em className="kpi-note">센터 기준 · 공간 {spaces.reduce((sum, space) => sum + (Number.parseInt(space.count, 10) || 0), 0).toLocaleString()}개</em>
           </div>
         </section>
 
@@ -474,6 +484,11 @@ export default function App() {
                 </label>
               </div>
               <p className="filter-hint">‘모집중’은 마감일이 남은 공고, ‘상시접수’는 예산 소진 시·선착순·상시 접수처럼 날짜가 아닌 문구로 접수하는 공고입니다. 업력 표기가 없는 공고는 자격을 배제할 수 없어 업력 필터를 골라도 ‘업력 미표기’로 함께 나옵니다.</p>
+              <details className="guide-box">
+                <summary>신청 전 꼭 확인하세요 — 나이·거주지·재직 여부 함정</summary>
+                <TipList tips={ELIGIBILITY_TIPS} />
+                <p className="detail-note">실제 자격은 공고 원문이 기준입니다. 조건이 애매하면 접수 전에 소관 기관에 전화로 확인하세요.</p>
+              </details>
               {showSplit && (
                 <label className="toggle-row">                  <input type="checkbox" checked={includeNationwide} onChange={(event) => setIncludeNationwide(event.target.checked)} />
                   <span>
@@ -489,6 +504,7 @@ export default function App() {
                 <h2>맞춤 지원사업</h2>
                 <p>모집중(마감 임박순) → 상시접수 → 마감(최근 마감순) 순서입니다.</p>
               </div>
+              {schoolQuery && <div className="caution-wrap"><CautionBox {...YOUTH_SCHOOL_CAUTION} /></div>}
               {loading ? (
                 <p className="state">최신 지원사업 정보를 불러오는 중입니다.</p>
               ) : !visibleCount ? (
@@ -547,7 +563,7 @@ export default function App() {
             <div className="space-summary">
               <span>검색 결과</span>
               <strong className="tabular">{visibleSpaces.length.toLocaleString()}곳</strong>
-              <p>입주 조건과 신청 절차는 센터마다 다릅니다. 카드의 상세 보기에서 문의처·위치를 확인하고, 확정 전 센터에 한 번 더 문의해 주세요.</p>
+              <p>같은 센터가 건물·호실 단위로 여러 건 등록된 경우 센터 1곳으로 묶어 보여 줍니다. 입주 조건과 신청 절차는 센터마다 다르니 카드의 상세 보기에서 문의처·건물 목록을 확인하고, 확정 전 센터에 한 번 더 문의해 주세요.</p>
             </div>
             <div className="filters space-filters">
               <label>
@@ -565,7 +581,7 @@ export default function App() {
               <label>
                 센터 유형
                 <select value={spaceType} onChange={(event) => setSpaceType(event.target.value)}>
-                  {['전체 유형', ...Array.from(new Set(spaces.map((space) => space.type).filter(Boolean))).sort()].map((item) => (
+                  {['전체 유형', ...Array.from(new Set(spaceGroups.map((space) => space.type).filter(Boolean))).sort()].map((item) => (
                     <option key={item}>{item}</option>
                   ))}
                 </select>
@@ -650,6 +666,18 @@ export default function App() {
                   </li>
                 ))}
               </ul>
+              <div className="aside-guide">
+                <h3>접수·마감 주의</h3>
+                <TipList tips={APPLICATION_TIPS} />
+              </div>
+              <div className="aside-guide">
+                <h3>합격 후 집행·정산</h3>
+                <TipList tips={SETTLEMENT_TIPS} />
+              </div>
+              <div className="aside-guide">
+                <h3>자격 요건 확인</h3>
+                <TipList tips={ELIGIBILITY_TIPS} />
+              </div>
             </aside>
           </section>
         )}

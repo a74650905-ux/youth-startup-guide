@@ -28,6 +28,8 @@ export type Notice = {
   statusNote: string
   /** 업력 기준 태그 */
   stages: StageKey[]
+  /** 청년창업사관학교 관련 공고 (조건·존치 여부 유의) */
+  youthSchool: boolean
   body: string
   agency: string
   department: string
@@ -53,6 +55,26 @@ export type Space = {
   latitude: string
   longitude: string
   buildingId: string
+}
+
+/** 같은 센터(센터명 + 시·도)의 건물·호실 행을 하나로 묶은 카드 단위. */
+export type SpaceGroup = {
+  id: string
+  name: string
+  type: string
+  region: string
+  address: string
+  postalCode: string
+  homepage: string
+  intro: string
+  latitude: string
+  longitude: string
+  /** 제공 공간 수 합계 */
+  count: number
+  /** 공간 수 정보가 하나도 없는 경우 true */
+  countMissing: boolean
+  /** 건물·호실 목록 */
+  places: { building: string; address: string; count: string }[]
 }
 
 type DataRow = Record<string, unknown>
@@ -326,6 +348,7 @@ export const mapBusiness = (row: Record<string, string>): Notice => {
     status,
     statusNote,
     stages: stageFromText(`${title} ${target} ${body.slice(0, 500)}`),
+    youthSchool: /청년창업사관학교|창업사관학교/.test(`${title} ${body}`),
     body,
     agency,
     department: '',
@@ -383,6 +406,7 @@ export const mapKstartup = (row: Record<string, string>): Notice => {
     status,
     statusNote,
     stages,
+    youthSchool: /청년창업사관학교|창업사관학교/.test(`${title} ${body}`),
     body,
     agency,
     department: row.biz_prch_dprt_nm || '',
@@ -399,7 +423,7 @@ export const mapSpace = (row: Record<string, string>): Space => ({
   id: row.cntr_id || row.id || `${row.cntr_nm}-${row.addr}`,
   name: row.cntr_nm || '등록 창업공간',
   type: row.cntr_type_nm || '센터 유형 확인 필요',
-  region: regionsInText(row.regin_clss || '')[0] || regionsInText(row.addr || '')[0] || '',
+  region: regionsInText(row.addr || '')[0] || regionsInText(row.regin_clss || '')[0] || '',
   address: row.addr || '주소 정보 준비 중',
   count: row.spce_cnt || '정보 없음',
   intro: stripHtml(row.cntr_intrd_type_nm || ''),
@@ -410,3 +434,55 @@ export const mapSpace = (row: Record<string, string>): Space => ({
   longitude: row.lgtde || '',
   buildingId: row.buld_id || '',
 })
+
+/* ────────────────────────── 창업공간 그룹화 ────────────────────────── */
+
+const normKey = (value = '') => value.replace(/[\s()[\],.]/g, '')
+
+/**
+ * 창업공간 API는 같은 센터를 건물·호실 단위로 여러 행 내려 준다.
+ * 센터명 + 시·도 기준으로 묶어 1개 카드로 보여 주고, 건물 목록은 카드/상세에 정리한다.
+ * (같은 이름이라도 시·도가 다르면 지역별 센터로 따로 둔다 — 예: 장애인기업종합지원센터 16개 지역센터)
+ */
+export const groupSpaces = (spaces: Space[]): SpaceGroup[] => {
+  const groups = new Map<string, Space[]>()
+  spaces.forEach((space) => {
+    const key = `${normKey(space.name)}|${space.region || regionsInText(space.address)[0] || ''}`
+    const bucket = groups.get(key)
+    if (bucket) bucket.push(space)
+    else groups.set(key, [space])
+  })
+
+  return [...groups.entries()].map(([key, rows]) => {
+    const withHomepage = rows.find((row) => row.homepage) || rows[0]
+    const withIntro = [...rows].sort((a, b) => (b.intro?.length || 0) - (a.intro?.length || 0))[0]
+    const main = rows[0]
+    const counts = rows.map((row) => Number.parseInt(row.count, 10)).filter((value) => Number.isFinite(value))
+    const places: { building: string; address: string; count: string }[] = []
+    const seenPlaces = new Set<string>()
+    rows.forEach((row) => {
+      const placeKey = `${normKey(row.building)}|${normKey(row.address)}`
+      if (seenPlaces.has(placeKey)) return
+      seenPlaces.add(placeKey)
+      places.push({ building: row.building || '건물명 미등록', address: row.address, count: row.count })
+    })
+    const types = new Map<string, number>()
+    rows.forEach((row) => row.type && types.set(row.type, (types.get(row.type) || 0) + 1))
+    const type = [...types.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || main.type
+    return {
+      id: key,
+      name: main.name,
+      type,
+      region: main.region || regionsInText(main.address)[0] || '',
+      address: main.address,
+      postalCode: rows.find((row) => row.postalCode)?.postalCode || '',
+      homepage: withHomepage.homepage || '',
+      intro: withIntro.intro || '',
+      latitude: rows.find((row) => row.latitude)?.latitude || '',
+      longitude: rows.find((row) => row.longitude)?.longitude || '',
+      count: counts.reduce((sum, value) => sum + value, 0),
+      countMissing: !counts.length,
+      places,
+    }
+  })
+}

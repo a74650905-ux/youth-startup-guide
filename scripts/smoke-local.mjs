@@ -197,6 +197,31 @@ const cardBadges = (doc, selector) => [...doc.querySelectorAll(`.notice-card ${s
   chooseSelect(window, '모집 상태', '전체 상태')
   await sleep(300)
 
+  /* 1-7b. 자격·접수 안내 */
+  check('안내: 필터 영역에 자격 요건 안내', Boolean(doc.querySelector('.guide-box')) && (doc.querySelector('.guide-box')?.textContent || '').includes('나이 기준'), (doc.querySelector('.guide-box summary')?.textContent || '').trim())
+
+  const searchInput = [...doc.querySelectorAll('input[type="search"]')][0]
+  const typeSearch = (value) => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+    setter.call(searchInput, value)
+    searchInput.dispatchEvent(new window.Event('input', { bubbles: true }))
+  }
+  typeSearch('사관학교')
+  await sleep(500)
+  const schoolBanner = doc.querySelector('.caution-box')?.textContent || ''
+  check('안내: "사관학교" 검색 시 유의 문구 표시', schoolBanner.includes('주 20시간') || schoolBanner.includes('존치'), schoolBanner.slice(0, 60))
+  typeSearch('')
+  await sleep(400)
+
+  const firstDetailButton = [...doc.querySelectorAll('.notice-card .card-actions button')].find((b) => b.textContent.includes('상세'))
+  firstDetailButton?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  await sleep(300)
+  const noticeModalText = doc.querySelector('.modal')?.textContent?.replace(/\s+/g, ' ') || ''
+  check('안내: 공고 상세에 접수·마감 주의', noticeModalText.includes('접수·마감 시 주의') && noticeModalText.includes('확인 전화'))
+  check('안내: 공고 상세에 자격 요건·집행 정산', noticeModalText.includes('자격 요건 확인') && noticeModalText.includes('집행·정산'))
+  ;[...doc.querySelectorAll('.modal .icon-button')].forEach((b) => b.dispatchEvent(new window.MouseEvent('click', { bubbles: true })))
+  await sleep(300)
+
   /* 1-8. 북마크 · 체크리스트 */
   const liveBookmarkButton = [...doc.querySelectorAll('.notice-card button')].find((b) => b.textContent.includes('북마크'))
   liveBookmarkButton?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
@@ -208,6 +233,8 @@ const cardBadges = (doc, selector) => [...doc.querySelectorAll(`.notice-card ${s
   checklistTab?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
   await sleep(300)
   check('체크리스트 탭: 저장한 공고 표시', doc.querySelectorAll('.saved-item').length === 1)
+  const asideText = doc.querySelector('.task-panel')?.textContent?.replace(/\s+/g, ' ') || ''
+  check('체크리스트 탭: 접수·정산 주의 안내', asideText.includes('접수·마감 주의') && asideText.includes('집행·정산'), asideText.slice(0, 60))
 
   /* 1-9. 창업공간 안내 */
   const spaceTab1 = [...doc.querySelectorAll('.nav-button')].find((b) => b.textContent.includes('창업공간'))
@@ -217,11 +244,16 @@ const cardBadges = (doc, selector) => [...doc.querySelectorAll(`.notice-card ${s
   check('폴백: 창업공간 카드 렌더', spaceCards > 0, `${spaceCards}곳 표시 / ${doc.querySelector('.space-card h3')?.textContent || ''}`)
   const contactRows = doc.querySelectorAll('.space-card .space-contact div').length
   check('창업공간: 카드에 홈페이지·전화·접수 안내', contactRows >= spaceCards * 3, `${contactRows}행 / 카드 ${spaceCards}장`)
+  const spaceNames = [...doc.querySelectorAll('.space-card h3')].map((node) => node.textContent.trim())
+  check('창업공간: 같은 센터가 카드로 중복되지 않음', new Set(spaceNames).size === spaceNames.length, `${spaceNames.length}장 / 고유 ${new Set(spaceNames).size}개`)
+  check('창업공간: KPI 가 센터 기준', (doc.querySelector('.kpi-note')?.textContent || '').includes('센터 기준'), doc.querySelector('.kpi-note')?.textContent || '')
   const detailButton = [...doc.querySelectorAll('.space-card .card-actions button')].find((b) => b.textContent.includes('상세'))
   detailButton?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
   await sleep(300)
   const modalText = doc.querySelector('.modal')?.textContent?.replace(/\s+/g, ' ') || ''
   check('창업공간: 상세 모달에 신청 절차·문의처', modalText.includes('신청 절차') && modalText.includes('문의처'), modalText.slice(0, 80))
+  check('창업공간: 상세 모달에 건물·호실 목록', modalText.includes('건물·호실'), doc.querySelector('.place-list')?.textContent?.replace(/\s+/g, ' ').slice(0, 60) || '')
+  check('창업공간: 상세 모달에 입주 전 업종·주소 확인 안내', modalText.includes('업종') && modalText.includes('주소 이전'))
   check('창업공간: API에 없는 값은 "기관 문의 필요"로 안내', modalText.includes('기관 문의 필요'))
   dom.window.close()
 }
@@ -245,7 +277,9 @@ if (!key) {
   check('실시간: 상태 표시가 "실시간 연동"', pill === '실시간 연동', `pill=${pill}`)
   check('실시간: 공고 카드 렌더', cards > 0, `${cards}장 표시`)
   check('실시간: 첫 카드가 모집중', statuses[0] === '모집중', statuses.slice(0, 5).join(', '))
-  check('실시간: 창업공간 421곳', kpi('창업공간') === '421', `창업공간=${kpi('창업공간')}`)
+  const spaceKpi = kpi('창업공간')
+  const spaceNote = [...doc.querySelectorAll('.kpis div')].find((node) => node.querySelector('span')?.textContent.trim() === '창업공간')?.querySelector('.kpi-note')?.textContent || ''
+  check('실시간: 창업공간 KPI 가 센터 기준', Number(spaceKpi.replace(/,/g, '')) > 0 && spaceNote.includes('센터 기준'), `${spaceKpi} / ${spaceNote}`)
   check('실시간: 오류 배너 없음', !doc.querySelector('.error-state'), doc.querySelector('.error-state')?.textContent || '')
 
   const spaceTab = [...doc.querySelectorAll('.nav-button')].find((b) => b.textContent.includes('창업공간'))

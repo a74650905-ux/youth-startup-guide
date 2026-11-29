@@ -41,6 +41,7 @@ export function NoticeCard({ notice, saved, onSave, onDetail }: Props) {
         <span key={stage} className="stage-badge">{stage}</span>
       ))}
       {!notice.stages?.length && <span className="stage-badge muted">업력 미표기</span>}
+      {notice.youthSchool && <span className="stage-badge school">사관학교 조건 확인</span>}
     </div>
     <dl className="notice-info">
       <div><dt>대상</dt><dd>{notice.target}</dd></div>

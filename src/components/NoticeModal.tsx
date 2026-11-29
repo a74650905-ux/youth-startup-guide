@@ -1,4 +1,6 @@
 import { Notice } from '../lib/models'
+import { APPLICATION_TIPS, ELIGIBILITY_TIPS, SETTLEMENT_TIPS, YOUTH_SCHOOL_CAUTION } from '../lib/guides'
+import { CautionBox, TipList } from './TipList'
 
 type Props = { notice: Notice | null; onClose: () => void }
 
@@ -16,6 +18,11 @@ export function NoticeModal({ notice, onClose }: Props) {
         {notice.category && <span className="type-badge">{notice.category}</span>}
         {notice.stages?.map((stage) => <span key={stage} className="stage-badge">{stage}</span>)}
       </div>
+      {notice.youthSchool && (
+        <div className="caution-wrap">
+          <CautionBox {...YOUTH_SCHOOL_CAUTION} />
+        </div>
+      )}
       <div className="detail-grid">
         <p><strong>신청 기간</strong>{notice.period || notice.deadline || '일정 확인 필요'}</p>
         <p><strong>모집 상태</strong>{statusText}</p>
@@ -32,6 +39,9 @@ export function NoticeModal({ notice, onClose }: Props) {
       <section className="detail-section"><h3>사업 요약</h3><p>{notice.body || '상세 내용은 공고 원문에서 확인해 주세요.'}</p></section>
       {notice.applyMethod && <section className="detail-section"><h3>신청 방법</h3><p>{notice.applyMethod}</p></section>}
       {notice.contact && <section className="detail-section"><h3>문의처</h3><p>{notice.contact}</p></section>}
+      <section className="detail-section"><h3>접수·마감 시 주의</h3><TipList tips={APPLICATION_TIPS} /></section>
+      <section className="detail-section"><h3>자격 요건 확인</h3><TipList tips={ELIGIBILITY_TIPS} /></section>
+      <section className="detail-section"><h3>합격 후 집행·정산</h3><TipList tips={SETTLEMENT_TIPS} /></section>
       {notice.link ? <a className="primary-button link-button" href={notice.link} target="_blank" rel="noreferrer">원문 공고 보기</a> : <div className="link-placeholder">원문 링크는 연결된 데이터에 없습니다.</div>}
     </section>
   </div>
