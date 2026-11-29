@@ -20,8 +20,11 @@ export type FallbackData = {
 export type LiveResponse = { ok?: boolean; items?: unknown[]; rows?: unknown[]; total?: number; fetchedAt?: string; message?: string }
 
 const PROXY_STORAGE_KEY = 'ysa.proxyUrl.v1'
-const DEFAULT_TIMEOUT = 12000
-const FALLBACK_TIMEOUT = 25000
+// 모바일 브라우저에서는 큰 응답(기업마당 500건 ≈ 1.4MB)이 12초를 넘길 수 있어 여유를 둔다.
+const DEFAULT_TIMEOUT = 25000
+const FALLBACK_TIMEOUT = 30000
+// 기업마당은 한 번에 다 받지 않고 페이지를 나눠 병렬로 받는다(개별 응답을 작게 유지).
+const BUSINESS_PAGE_SIZE = 200
 
 export const normalizeProxyUrl = (value: string | null | undefined) => String(value ?? '').trim().replace(/\/+$/, '')
 
@@ -91,8 +94,35 @@ export const loadFallback = (): Promise<FallbackData | null> => {
 }
 
 export const loadLiveBusiness = async (proxy: string, size = 500) => {
-  const data = await fetchJson<LiveResponse>(proxyPath(proxy, `bizinfo?page=1&size=${size}`))
-  return Array.isArray(data.items) ? data.items : []
+  // 1순위: 한 번에 전부 받는다(중복·누락 없음, 응답 ≈1.4MB → 타임아웃 25초).
+  try {
+    const data = await fetchJson<LiveResponse>(proxyPath(proxy, `bizinfo?page=1&size=${size}`), DEFAULT_TIMEOUT)
+    const items = Array.isArray(data.items) ? data.items : []
+    if (items.length) return items
+  } catch {
+    /* 느린 회선·저사양 기기에서 큰 응답이 끊기면 아래 분할 재시도로 넘어간다. */
+  }
+
+  // 2순위: 200건씩 나눠 병렬 호출. 개별 응답이 작아 느린 환경에서도 들어온다.
+  const pageCount = Math.max(1, Math.ceil(size / BUSINESS_PAGE_SIZE))
+  const pages = await Promise.all(
+    Array.from({ length: pageCount }, (_, index) => {
+      const pageSize = Math.min(BUSINESS_PAGE_SIZE, size - index * BUSINESS_PAGE_SIZE)
+      return fetchJson<LiveResponse>(proxyPath(proxy, `bizinfo?page=${index + 1}&size=${pageSize}`), DEFAULT_TIMEOUT).catch(() => null)
+    }),
+  )
+  const seen = new Set<string>()
+  const merged: unknown[] = []
+  for (const item of pages.flatMap((data) => (Array.isArray(data?.items) ? data.items : []))) {
+    const key = String((item as { pblancId?: unknown })?.pblancId ?? '')
+    if (key && seen.has(key)) continue
+    if (key) seen.add(key)
+    merged.push(item)
+  }
+  if (!merged.length && pages.every((data) => data === null)) {
+    throw new Error('기업마당 데이터를 받지 못했습니다.')
+  }
+  return merged
 }
 
 export const loadLiveKstartup = async (proxy: string, size = 300) => {
