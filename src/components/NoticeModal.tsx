@@ -1,0 +1,24 @@
+import { Notice } from '../lib/models'
+type Props = { notice: Notice | null; onClose: () => void }
+export function NoticeModal({ notice, onClose }: Props) {
+  if (!notice) return null
+  return <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
+    <section className="modal" role="dialog" aria-modal="true" aria-label="지원사업 상세" onMouseDown={event => event.stopPropagation()}>
+      <div className="modal-heading"><div><span className="source-badge">{notice.source}</span><h2>{notice.title}</h2></div><button className="icon-button" onClick={onClose} aria-label="닫기">×</button></div>
+      <div className="detail-grid">
+        <p><strong>신청 기간</strong>{notice.period || notice.deadline || '일정 확인 필요'}</p>
+        <p><strong>모집 상태</strong>{notice.recruitmentStatus || '공고문 확인'}</p>
+        <p><strong>소관 기관</strong>{notice.agency}</p>
+        {notice.department && <p><strong>담당 부서</strong>{notice.department}</p>}
+        {notice.integratedName && <p><strong>통합 공고</strong>{notice.integratedName}</p>}
+        <p><strong>지원 분야</strong>{notice.category}</p>
+        <p><strong>지원 대상</strong>{notice.target}</p>
+        <p><strong>우대·창업 기간</strong>{notice.preferred}</p>
+      </div>
+      <section className="detail-section"><h3>사업 요약</h3><p>{notice.body || '상세 내용은 공고 원문에서 확인해 주세요.'}</p></section>
+      {notice.applyMethod && <section className="detail-section"><h3>신청 방법</h3><p>{notice.applyMethod}</p></section>}
+      {notice.contact && <section className="detail-section"><h3>문의처</h3><p>{notice.contact}</p></section>}
+      {notice.link ? <a className="primary-button link-button" href={notice.link} target="_blank" rel="noreferrer">원문 공고 보기</a> : <div className="link-placeholder">원문 링크는 연결된 데이터에 없습니다.</div>}
+    </section>
+  </div>
+}

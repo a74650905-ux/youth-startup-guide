@@ -1,0 +1,14 @@
+# Cloudflare Workers 배포 설정 (wrangler)
+# 사용법은 같은 폴더 README.md 참고.
+name = "youth-startup-proxy"
+main = "worker.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+
+# 시크릿(인증키)은 절대 이 파일에 쓰지 않는다. 배포 전에 한 번만:
+#   npx wrangler secret put DATA_GO_KR_KEY
+#
+# [vars] 는 공개 값만 넣는다. GitHub Pages 주소가 정해지면 아래 주석을 풀어
+# 그 오리진에서만 호출을 허용할 수 있다(비우면 모든 오리진 허용).
+# [vars]
+# ALLOWED_ORIGINS = "https://<github-아이디>.github.io"
