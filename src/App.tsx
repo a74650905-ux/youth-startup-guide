@@ -10,7 +10,7 @@ import {
   normalizeProxyUrl,
   setProxyUrl as persistProxyUrl,
 } from './lib/api'
-import { compareNotices, daysUntil, groupSpaces, mapBusiness, mapKstartup, mapSpace, normalizeRows, NATIONWIDE_LABEL, Notice, NoticeStatus, Space, SpaceGroup, StageKey, SupportType, todayISO } from './lib/models'
+import { compareNotices, daysUntil, groupSpaces, mapBusiness, mapKstartup, mapSpace, normalizeRows, NATIONWIDE_LABEL, Notice, NoticeStatus, relevanceScore, Space, SpaceGroup, StageKey, SupportType, todayISO } from './lib/models'
 import { addBookmark, bookmarkKey, ProfileBook, readBookmarks, readChecklist, readProfile, readProfileBook, readSettlement, removeBookmark, sortBookmarks, writeChecklist, writeProfile, writeProfileBook, writeSettlement } from './lib/storage'
 import { countEligibility, EligibilityResult, EMPTY_PROFILE, isProfileEmpty, judgeEligibility, UserProfile } from './lib/profile'
 import { downloadIcs } from './lib/ics'
@@ -49,7 +49,7 @@ const statusOptions: { value: string; label: string }[] = [
   { value: '상시접수', label: '상시접수' },
   { value: '마감', label: '마감' },
 ]
-const sortOptions = ['마감 임박순', '지원 가능 우선', '이름순']
+const sortOptions = ['관련도 우선', '마감 임박순', '지원 가능 우선', '이름순']
 const supportOptions: ('' | SupportType)[] = ['', '사업화 자금', '융자/대출', '공간 입주', '교육/멘토링', '행사/네트워크', '기타']
 const ages = ['전체 연령', '청년 (만 39세 이하)', '중장년 (만 40세 이상)']
 const fields = ['전체 분야', '자금·금융', '사업화', 'R&D·기술', '교육·멘토링', '공간', '창업지원', '기타']
@@ -196,7 +196,8 @@ export default function App() {
   const [includeNationwide, setIncludeNationwide] = useState(true)
   // 조건을 넣어 둔 사용자는 '지원 가능'만 보고 시작한다.
   const [onlyEligible, setOnlyEligible] = useState(() => !isProfileEmpty(profile))
-  const [sortMode, setSortMode] = useState('마감 임박순')
+  // 조건을 넣어 둔 사용자는 내 업종과 무관한 공고(농업·축제 등)를 뒤로 보낸 순서로 시작한다.
+  const [sortMode, setSortMode] = useState(() => (isProfileEmpty(profile) ? '마감 임박순' : '관련도 우선'))
   const [copyFeedback, setCopyFeedback] = useState('')
   const [spaceType, setSpaceType] = useState('전체 유형')
   const [noticeQuery, setNoticeQuery] = useState('')
@@ -335,6 +336,7 @@ export default function App() {
     [notices, region, stage, age, field, statusFilter, supportFilter, keyword, onlyEligibleActive, eligibilityById],
   )
 
+  const profileBlank = isProfileEmpty(profile)
   const sorter = useMemo(() => {
     if (sortMode === '이름순') return (a: Notice, b: Notice) => a.title.localeCompare(b.title, 'ko')
     if (sortMode === '지원 가능 우선')
@@ -342,8 +344,13 @@ export default function App() {
         const diff = eligibilityOrder(eligibilityById.get(a.id)?.level) - eligibilityOrder(eligibilityById.get(b.id)?.level)
         return diff !== 0 ? diff : compareNotices(a, b)
       }
+    if (sortMode === '관련도 우선')
+      return (a: Notice, b: Notice) => {
+        const diff = relevanceScore(b, profileBlank) - relevanceScore(a, profileBlank)
+        return diff !== 0 ? diff : compareNotices(a, b)
+      }
     return compareNotices
-  }, [sortMode, eligibilityById])
+  }, [sortMode, eligibilityById, profileBlank])
 
   const localNotices = useMemo(() => matchedNotices.filter((notice) => !notice.nationwide).sort(sorter), [matchedNotices, sorter])
   const commonNotices = useMemo(() => matchedNotices.filter((notice) => notice.nationwide).sort(sorter), [matchedNotices, sorter])
@@ -721,7 +728,7 @@ export default function App() {
                   </em>
                 </span>
               </label>
-              <p className="filter-hint">‘모집중’은 마감일이 남은 공고, ‘접수 예정’은 아직 접수가 시작되지 않은 공고, ‘상시접수’는 예산 소진 시·선착순·상시 접수처럼 날짜가 아닌 문구로 접수하는 공고입니다. 업력 표기가 없는 공고는 자격을 배제할 수 없어 업력 필터를 골라도 ‘업력 미표기’로 함께 나옵니다.</p>
+              <p className="filter-hint">‘모집중’은 마감일이 남은 공고, ‘접수 예정’은 아직 접수가 시작되지 않은 공고, ‘상시접수’는 예산 소진 시·선착순·상시 접수처럼 날짜가 아닌 문구로 접수하는 공고입니다. 업력 표기가 없는 공고는 자격을 배제할 수 없어 업력 필터를 골라도 ‘업력 미표기’로 함께 나옵니다. ‘관련도 우선’은 자격 판정과 별개로, 내 조건과 무관한 업종(농업·축제 등) 공고를 목록 뒤로 보내는 정렬입니다.</p>
               <details className="guide-box">
                 <summary>신청 전 꼭 확인하세요 — 나이·거주지·재직 여부 함정</summary>
                 <TipList tips={ELIGIBILITY_TIPS} />

@@ -801,6 +801,22 @@ if (!key) {
 }
 
 
+/* ── 1-12단계: 첫 화면 관련도 정렬 ───────────────────────── */
+{
+  const lib = await import(pathToFileURL(libPath).href)
+  const farming = lib.mapBusiness({ pblancNm: '2027년 유기질비료 지원사업 신청 공고', bsnsSumryCn: '농업경영체 등록 농가에 유기질비료 구입비를 지원', trgetNm: '농업인' })
+  const startupNotice = lib.mapBusiness({ pblancNm: '2027년 청년 창업 사업화 자금 지원사업', bsnsSumryCn: '예비창업자 사업화 자금 및 멘토링 지원', trgetNm: '예비창업자' })
+  check(
+    '관련도: 조건이 있으면 창업 공고가 농업 공고보다 앞',
+    lib.relevanceScore(startupNotice, false) > lib.relevanceScore(farming, false),
+    `창업 ${lib.relevanceScore(startupNotice, false)} · 농업 ${lib.relevanceScore(farming, false)}`,
+  )
+  check(
+    '관련도: 프로필이 비면 모두 0(기존 마감 임박순 유지)',
+    lib.relevanceScore(startupNotice, true) === 0 && lib.relevanceScore(farming, true) === 0,
+  )
+}
+
 const failed = results.filter((result) => !result.ok)
 console.log(`\n${results.length - failed.length}/${results.length} 통과`)
 process.exit(failed.length ? 1 : 0)

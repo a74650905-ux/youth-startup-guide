@@ -303,6 +303,25 @@ export const resolveStatus = ({ period = '', endDate = '', startDate = '', apiCl
   return { status: '일정확인', statusNote: period.trim() || '공고문 확인', deadline: '', startDate: start }
 }
 
+/**
+ * 첫 화면 관련도 점수 — 내 조건과 무관한 업종(농업·축제·전통시장 등) 공고를 뒤로 보낸다.
+ * 자격 판정은 건드리지 않고 '순서'만 바꾼다(숨기지 않는다).
+ * 프로필이 비어 있으면 모두 0 → 기존 마감 임박순과 같다.
+ */
+const RELEVANT_TERMS = /창업|사업화|스타트업|소상공인|벤처|중소기업|기업|자금|융자|보조금|바우처|R&D|기술개발|입주|멘토링|투자/
+const OFF_TOPIC_TERMS = /농업|농가|농산물|농업인|비료|농약|축산|수산|어업|임업|임산물|축제|부스|마을|관광|전통시장|장터|체험|귀농|어촌/
+
+export const relevanceScore = (notice: Notice, profileEmpty: boolean): number => {
+  if (profileEmpty) return 0
+  const text = `${notice.title} ${notice.category} ${notice.supportType} ${notice.target}`
+  let score = 0
+  if (RELEVANT_TERMS.test(text)) score += 2
+  if (notice.supportType === '사업화 자금' || notice.supportType === '융자/대출') score += 1
+  if (notice.stages?.length) score += 1
+  if (OFF_TOPIC_TERMS.test(text)) score -= 4
+  return score
+}
+
 export const statusRank: Record<NoticeStatus, number> = { 모집중: 0, 접수예정: 1, 상시접수: 2, 일정확인: 3, 마감: 4 }
 
 /** 모집중(마감 임박순) → 상시접수 → 일정확인 → 마감(최근 마감순) */
