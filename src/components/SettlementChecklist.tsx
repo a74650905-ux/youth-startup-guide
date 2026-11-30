@@ -13,7 +13,6 @@ export function SettlementChecklist({ tasks, onToggle }: Props) {
     <section className="settlement-section" aria-label="합격 후 정산·집행 체크리스트">
       <div className="section-heading">
         <div>
-          <p className="eyebrow">AFTER ACCEPTANCE</p>
           <h2>합격 후 정산·집행 체크리스트</h2>
         </div>
         <span className="tabular settlement-progress">

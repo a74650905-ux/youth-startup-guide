@@ -10,6 +10,7 @@ import {
   formatBusinessAge,
   REGION_OPTIONS,
   resolveBaseDate,
+  SelectionHistory,
   UserProfile,
 } from '../lib/profile'
 import type { SavedProfile } from '../lib/storage'
@@ -26,18 +27,22 @@ type Props = {
   onSaveProfile: (name: string) => void
   onSelectProfile: (id: string) => void
   onDeleteProfile: (id: string) => void
+  /** 스텝형 맞춤 진단 모드 열기 */
+  onOpenStep?: () => void
 }
 
 /** 시·도 목록 (17개 시·도) */
 const SIDO_OPTIONS = REGION_OPTIONS
 
 /** '내 조건' 자가진단 패널 — 만 나이·업력 자동 계산 + 이름별 프로필 저장 */
-export function ProfilePanel({ profile, counts, profiles, activeProfileId, onChange, onReset, onSaveProfile, onSelectProfile, onDeleteProfile }: Props) {
+export function ProfilePanel({ profile, counts, profiles, activeProfileId, onChange, onReset, onSaveProfile, onSelectProfile, onDeleteProfile, onOpenStep }: Props) {
   const [name, setName] = useState('')
   const baseISO = resolveBaseDate(profile.baseDate)
   const age = useMemo(() => (profile.birthDate ? calcAge(profile.birthDate, baseISO) : null), [profile.birthDate, baseISO])
   const businessAge = useMemo(() => (profile.openDate ? calcBusinessAge(profile.openDate, baseISO) : null), [profile.openDate, baseISO])
-  const saved = Boolean(profile.birthDate || profile.sido || profile.sigungu || profile.business || profile.employment || profile.openDate)
+  const saved = Boolean(
+    profile.birthDate || profile.ageYears || profile.sido || profile.sigungu || profile.business || profile.employment || profile.openDate || profile.selectedProgram,
+  )
   const total = counts['지원 가능'] + counts['요건 미충족'] + counts['공고문 확인 필요']
   const trimmedName = name.trim()
   const existing = profiles.find((item) => item.name === trimmedName)
@@ -59,13 +64,12 @@ export function ProfilePanel({ profile, counts, profiles, activeProfileId, onCha
     <section className="profile-panel" aria-label="내 조건 자가진단">
       <div className="section-heading">
         <div>
-          <p className="eyebrow">MY CONDITIONS</p>
           <h2>내 조건 (자가진단)</h2>
         </div>
         <span className="tabular">{saved ? `${total.toLocaleString()}건 판정` : '입력 전'}</span>
       </div>
       <p className="profile-lead">
-        예비창업자·기창업자·소상공인·중장년 누구나 생년월일·지역·사업자등록·재직 여부를 넣으면 <strong>만 나이와 업력이 자동 계산</strong>되고, 공고마다 <strong>지원 가능 / 요건 미충족 / 공고문 확인 필요</strong> 배지가 붙습니다. 입력값은 이 브라우저에만 저장되고 서버로 보내지 않습니다.
+        예비창업자·기창업자·소상공인·중장년 누구나 생년월일(또는 만 나이)·지역·사업자등록·재직 여부를 넣으면 <strong>만 나이와 업력이 자동 계산</strong>되고, 공고마다 <strong>지원 가능 / 요건 미충족 / 공고문 확인 필요</strong> 배지가 붙습니다. 입력값은 이 브라우저에만 저장되고 서버로 보내지 않습니다.
       </p>
 
       <div className="profile-book">
@@ -128,7 +132,20 @@ export function ProfilePanel({ profile, counts, profiles, activeProfileId, onCha
             type="date"
             value={profile.birthDate}
             max={baseISO}
-            onChange={(event) => onChange({ birthDate: event.target.value })}
+            onChange={(event) => onChange({ birthDate: event.target.value, ...(event.target.value ? { ageYears: '' } : {}) })}
+          />
+        </label>
+        <label>
+          만 나이 (생년월일 없이)
+          <input
+            className="profile-age-years"
+            type="number"
+            inputMode="numeric"
+            min={14}
+            max={99}
+            placeholder="예: 23"
+            value={profile.ageYears}
+            onChange={(event) => onChange({ ageYears: event.target.value.replace(/[^0-9]/g, '').slice(0, 2) })}
           />
         </label>
         <label>
@@ -178,6 +195,18 @@ export function ProfilePanel({ profile, counts, profiles, activeProfileId, onCha
             <option value="재직중">4대보험 재직중</option>
           </select>
         </label>
+        <label>
+          올해 선정 이력
+          <select
+            className="profile-selection"
+            value={profile.selectedProgram}
+            onChange={(event) => onChange({ selectedProgram: event.target.value as SelectionHistory })}
+          >
+            <option value="">선택</option>
+            <option value="없음">없음</option>
+            <option value="있음">중앙정부·공공기관 창업사업화 선정됨</option>
+          </select>
+        </label>
       </div>
 
       <div className="age-result" aria-live="polite">
@@ -190,6 +219,14 @@ export function ProfilePanel({ profile, counts, profiles, activeProfileId, onCha
             <span className="age-meta">
               {age.baseISO} 기준 · {age.birthISO}생 · 생일 {age.birthdayPassed ? '지남' : '전'} · {age.months}개월 {age.days}일째
             </span>
+          </div>
+        ) : profile.ageYears ? (
+          <div className="age-line">
+            <span>만 나이</span>
+            <strong className="age-years" data-years={profile.ageYears}>
+              만 {profile.ageYears}세
+            </strong>
+            <span className="age-meta">직접 입력값 · 생년월일을 넣으면 생일까지 계산합니다</span>
           </div>
         ) : (
           <div className="age-line muted">
@@ -249,6 +286,11 @@ export function ProfilePanel({ profile, counts, profiles, activeProfileId, onCha
       )}
 
       <div className="profile-actions">
+        {onOpenStep && (
+          <button className="primary-button" onClick={onOpenStep}>
+            스텝형으로 진단하기
+          </button>
+        )}
         <button className="outline-button" onClick={onReset} disabled={!saved}>
           내 조건 초기화
         </button>

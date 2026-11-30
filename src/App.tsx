@@ -10,9 +10,11 @@ import {
   normalizeProxyUrl,
   setProxyUrl as persistProxyUrl,
 } from './lib/api'
-import { compareNotices, daysUntil, groupSpaces, mapBusiness, mapKstartup, mapSpace, normalizeRows, NATIONWIDE_LABEL, Notice, NoticeStatus, Space, SpaceGroup, StageKey, SupportType } from './lib/models'
+import { compareNotices, daysUntil, groupSpaces, mapBusiness, mapKstartup, mapSpace, normalizeRows, NATIONWIDE_LABEL, Notice, NoticeStatus, Space, SpaceGroup, StageKey, SupportType, todayISO } from './lib/models'
 import { addBookmark, bookmarkKey, ProfileBook, readBookmarks, readChecklist, readProfile, readProfileBook, readSettlement, removeBookmark, sortBookmarks, writeChecklist, writeProfile, writeProfileBook, writeSettlement } from './lib/storage'
 import { countEligibility, EligibilityResult, EMPTY_PROFILE, isProfileEmpty, judgeEligibility, UserProfile } from './lib/profile'
+import { downloadIcs } from './lib/ics'
+import { copyText, printTarget } from './lib/share'
 import { NoticeCard } from './components/NoticeCard'
 import { NoticeModal } from './components/NoticeModal'
 import { ProfilePanel } from './components/ProfilePanel'
@@ -21,10 +23,13 @@ import { SpaceCard } from './components/SpaceCard'
 import { SpaceModal } from './components/SpaceModal'
 import { WbizPanel } from './components/WbizPanel'
 import { SettingsModal } from './components/SettingsModal'
+import { StepDiagnosis } from './components/StepDiagnosis'
+import { RoadmapPanel } from './components/RoadmapPanel'
+import { BizPlanPanel } from './components/BizPlanPanel'
 import { CautionBox, TipList } from './components/TipList'
 import { APPLICATION_TIPS, ELIGIBILITY_TIPS, SETTLEMENT_TIPS, YOUTH_SCHOOL_CAUTION } from './lib/guides'
 
-type Tab = '공고 찾기' | '창업공간' | '내 체크리스트'
+type Tab = '공고 찾기' | '연간 일정' | '사업계획서 도우미' | '창업공간' | '내 체크리스트'
 type SourceKey = 'business' | 'kstartup' | 'spaces'
 type DataMode = 'loading' | 'live' | 'partial' | 'fallback' | 'empty'
 
@@ -37,7 +42,14 @@ type DataStatus = {
 }
 
 const stageOptions = ['전체 업력', '예비창업', '초기창업(3년 이내)', '도약기(3~7년)']
-const statusOptions = ['전체 상태', '모집중', '상시접수', '마감']
+const statusOptions: { value: string; label: string }[] = [
+  { value: '전체 상태', label: '전체 상태' },
+  { value: '모집중', label: '모집중' },
+  { value: '접수예정', label: '접수 예정' },
+  { value: '상시접수', label: '상시접수' },
+  { value: '마감', label: '마감' },
+]
+const sortOptions = ['마감 임박순', '지원 가능 우선', '이름순']
 const supportOptions: ('' | SupportType)[] = ['', '사업화 자금', '융자/대출', '공간 입주', '교육/멘토링', '행사/네트워크', '기타']
 const ages = ['전체 연령', '청년 (만 39세 이하)', '중장년 (만 40세 이상)']
 const fields = ['전체 분야', '자금·금융', '사업화', 'R&D·기술', '교육·멘토링', '공간', '창업지원', '기타']
@@ -84,6 +96,21 @@ const daysLeft = (deadline: string) => {
   if (!deadline) return Number.POSITIVE_INFINITY
   return daysUntil(deadline)
 }
+
+/** 복사·인쇄용 공고 한 줄 요약 */
+const noticeLine = (notice: Notice, index: number) =>
+  [
+    `${index + 1}. ${notice.title}`,
+    `   ${notice.source} · ${notice.agency} · ${notice.nationwide ? '전국(공통)' : notice.region}`,
+    `   상태: ${notice.status}${notice.statusNote ? ` (${notice.statusNote})` : ''}${notice.deadline ? ` · 마감 ${notice.deadline}` : ''}`,
+    notice.funding?.label ? `   지원 규모: ${notice.funding.label}${notice.funding.loan ? ' (상환 필요)' : ''}` : '',
+    notice.link ? `   원문: ${notice.link}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n')
+
+const eligibilityOrder = (level?: EligibilityResult['level'] | null) =>
+  level === '지원 가능' ? 0 : level === '공고문 확인 필요' ? 1 : level === '요건 미충족' ? 2 : 3
 
 type NoticeSectionProps = {
   title: string
@@ -157,13 +184,20 @@ export default function App() {
   const [error, setError] = useState('')
   const [status, setStatus] = useState<DataStatus>({ mode: 'loading', live: [], stale: [], updatedAt: '', snapshotAt: '' })
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [region, setRegion] = useState('전국')
+  const [stepOpen, setStepOpen] = useState(false)
+  const [bizPlanNotice, setBizPlanNotice] = useState<Notice | null>(null)
+  // 프로필에 지역이 있으면 첫 화면부터 그 지역 공고를 보여 준다(전국 목록에 파묻히지 않게).
+  const [region, setRegion] = useState(() => (profile.sido ? profile.sido : '전국'))
   const [stage, setStage] = useState('전체 업력')
   const [age, setAge] = useState('전체 연령')
   const [field, setField] = useState('전체 분야')
   const [statusFilter, setStatusFilter] = useState('전체 상태')
   const [supportFilter, setSupportFilter] = useState<'' | SupportType>('')
   const [includeNationwide, setIncludeNationwide] = useState(true)
+  // 조건을 넣어 둔 사용자는 '지원 가능'만 보고 시작한다.
+  const [onlyEligible, setOnlyEligible] = useState(() => !isProfileEmpty(profile))
+  const [sortMode, setSortMode] = useState('마감 임박순')
+  const [copyFeedback, setCopyFeedback] = useState('')
   const [spaceType, setSpaceType] = useState('전체 유형')
   const [noticeQuery, setNoticeQuery] = useState('')
   const [spaceQuery, setSpaceQuery] = useState('')
@@ -244,7 +278,7 @@ export default function App() {
   useEffect(() => {
     setLocalLimit(PAGE_SIZE)
     setCommonLimit(PAGE_SIZE)
-  }, [region, stage, age, field, noticeQuery, tab, statusFilter, supportFilter, includeNationwide])
+  }, [region, stage, age, field, noticeQuery, tab, statusFilter, supportFilter, includeNationwide, onlyEligible, sortMode])
 
   useEffect(() => {
     setSpaceLimit(PAGE_SIZE)
@@ -274,6 +308,16 @@ export default function App() {
   const spaceKeyword = spaceQuery.trim().toLowerCase()
   const schoolQuery = /사관학교/.test(keyword)
 
+  /** 공고별 3단계 판정 — 필터보다 먼저 계산해야 '지원 가능만 보기'가 쓸 수 있다. */
+  const eligibilityById = useMemo(() => {
+    const map = new Map<string, EligibilityResult | null>()
+    if (isProfileEmpty(profile)) return map
+    notices.forEach((notice) => map.set(notice.id, judgeEligibility(notice, profile)))
+    return map
+  }, [notices, profile])
+
+  const onlyEligibleActive = onlyEligible && !isProfileEmpty(profile) && eligibilityById.size > 0
+
   /** 필터를 모두 적용한 결과 (지역은 지역 한정/전국 공통을 나눠 그리므로 여기서는 '지역 관련'까지만 본다). */
   const matchedNotices = useMemo(
     () =>
@@ -285,14 +329,25 @@ export default function App() {
           matchesAge(notice, age) &&
           matchesStatus(notice, statusFilter) &&
           matchesSupport(notice, supportFilter) &&
+          (!onlyEligibleActive || eligibilityById.get(notice.id)?.level === '지원 가능') &&
           (!keyword || `${notice.title} ${notice.agency} ${notice.target} ${notice.body}`.toLowerCase().includes(keyword)),
       ),
-    [notices, region, stage, age, field, statusFilter, supportFilter, keyword],
+    [notices, region, stage, age, field, statusFilter, supportFilter, keyword, onlyEligibleActive, eligibilityById],
   )
 
-  const localNotices = useMemo(() => matchedNotices.filter((notice) => !notice.nationwide).sort(compareNotices), [matchedNotices])
-  const commonNotices = useMemo(() => matchedNotices.filter((notice) => notice.nationwide).sort(compareNotices), [matchedNotices])
-  const allSorted = useMemo(() => [...matchedNotices].sort(compareNotices), [matchedNotices])
+  const sorter = useMemo(() => {
+    if (sortMode === '이름순') return (a: Notice, b: Notice) => a.title.localeCompare(b.title, 'ko')
+    if (sortMode === '지원 가능 우선')
+      return (a: Notice, b: Notice) => {
+        const diff = eligibilityOrder(eligibilityById.get(a.id)?.level) - eligibilityOrder(eligibilityById.get(b.id)?.level)
+        return diff !== 0 ? diff : compareNotices(a, b)
+      }
+    return compareNotices
+  }, [sortMode, eligibilityById])
+
+  const localNotices = useMemo(() => matchedNotices.filter((notice) => !notice.nationwide).sort(sorter), [matchedNotices, sorter])
+  const commonNotices = useMemo(() => matchedNotices.filter((notice) => notice.nationwide).sort(sorter), [matchedNotices, sorter])
+  const allSorted = useMemo(() => [...matchedNotices].sort(sorter), [matchedNotices, sorter])
   const visibleCount = region === '전국' ? localNotices.length + commonNotices.length : localNotices.length + (includeNationwide ? commonNotices.length : 0)
 
   const visibleSpaces = useMemo(
@@ -313,6 +368,7 @@ export default function App() {
 
   const openNotices = notices.filter((notice) => notice.status === '모집중')
   const ongoingNotices = notices.filter((notice) => notice.status === '상시접수')
+  const upcomingNotices = notices.filter((notice) => notice.status === '접수예정')
   const deadlineSoon = openNotices.filter((notice) => {
     const days = daysLeft(notice.deadline)
     return days >= 0 && days <= 7
@@ -392,18 +448,68 @@ export default function App() {
   }
 
   /** 프로필이 입력되어 있을 때만 공고별 3단계 판정을 만든다. */
-  const eligibilityById = useMemo(() => {
-    const map = new Map<string, EligibilityResult | null>()
-    if (isProfileEmpty(profile)) return map
-    notices.forEach((notice) => map.set(notice.id, judgeEligibility(notice, profile)))
-    return map
-  }, [notices, profile])
-
   const eligibilityCounts = useMemo(() => countEligibility(notices.map((notice) => eligibilityById.get(notice.id) ?? null)), [notices, eligibilityById])
+
+  /** 저장한 북마크를 공고 객체로 되살린 목록 (사업계획서·캘린더 내보내기에 쓴다) */
+  const savedNotices = useMemo(
+    () =>
+      bookmarks.flatMap((bookmark) => {
+        try {
+          const parsed = JSON.parse(bookmark.payload) as Notice
+          return parsed && parsed.title ? [parsed] : []
+        } catch {
+          return []
+        }
+      }),
+    [bookmarks],
+  )
 
   const applyProxy = (url: string) => {
     persistProxyUrl(url)
     void load()
+  }
+
+  /** 스텝형 진단 결과를 적용하고, 그 사람 기준으로 목록을 다시 좁힌다. */
+  const applyDiagnosis = (draft: UserProfile) => {
+    setProfile(draft)
+    writeProfile(draft)
+    if (draft.sido) setRegion(draft.sido)
+    setOnlyEligible(true)
+    setStepOpen(false)
+    setTab('공고 찾기')
+  }
+
+  const openBizPlan = (notice: Notice) => {
+    setBizPlanNotice(notice)
+    setSelected(null)
+    setTab('사업계획서 도우미')
+  }
+
+  const flash = (message: string) => {
+    setCopyFeedback(message)
+    window.setTimeout(() => setCopyFeedback(''), 2400)
+  }
+
+  /** 화면에 보이는 목록을 텍스트로 복사 */
+  const copyNoticeList = async (items: Notice[], label: string) => {
+    if (!items.length) return
+    const text = [`${label} (${items.length}건)`, `기준: ${todayISO()} · 정부지원사업 창업 매칭`, '', ...items.map((notice, index) => noticeLine(notice, index))].join('\n')
+    const ok = await copyText(text)
+    flash(ok ? `${label} ${items.length}건을 복사했습니다.` : '복사에 실패했습니다. 브라우저 권한을 확인해 주세요.')
+  }
+
+  const exportIcs = (items: Notice[], filename: string) => {
+    const ok = downloadIcs(items, todayISO(), filename)
+    flash(ok ? '캘린더 파일(.ics)을 내려받았습니다. 열면 마감일과 3일 전 알림이 저장됩니다.' : '마감일이 있는 공고가 없어 캘린더 파일을 만들지 못했습니다.')
+  }
+
+  const searchRoadmapItem = (term: string) => {
+    setNoticeQuery(term)
+    setRegion('전국')
+    setField('전체 분야')
+    setStatusFilter('전체 상태')
+    setSupportFilter('')
+    setTab('공고 찾기')
   }
 
   const disableProxy = () => {
@@ -441,8 +547,8 @@ export default function App() {
             정부지원사업 <span>창업 매칭</span>
           </a>
           <nav aria-label="주요 메뉴">
-            {(['공고 찾기', '창업공간', '내 체크리스트'] as Tab[]).map((item) => (
-              <button key={item} className={tab === item ? 'nav-button active' : 'nav-button'} onClick={() => setTab(item)}>
+            {(['공고 찾기', '연간 일정', '사업계획서 도우미', '창업공간', '내 체크리스트'] as Tab[]).map((item) => (
+              <button key={item} className={tab === item ? 'nav-button active' : 'nav-button'} onClick={() => setTab(item)} aria-current={tab === item ? 'page' : undefined}>
                 {item}
               </button>
             ))}
@@ -452,13 +558,12 @@ export default function App() {
 
       <main id="top" className="container">
         <section className="hero">
-          <p className="eyebrow">GOVERNMENT SUPPORT MATCHING</p>
           <h1>
             내 조건에 맞는 정부지원사업과
             <br />
             창업공간을 한 번에 찾으세요.
           </h1>
-          <p>예비·기창업자, 소상공인, 중장년 누구나 기업마당·K-Startup 공고와 전국 창업공간 등록센터를 한 화면에서 비교합니다. 모집중(마감 임박순) → 상시접수 → 마감 순으로 정렬됩니다.</p>
+          <p>예비·기창업자, 소상공인, 중장년 누구나 기업마당·K-Startup 공고와 전국 창업공간 등록센터를 한 화면에서 비교합니다. 모집중(마감 임박순) → 접수 예정 → 상시접수 → 마감 순으로 정렬됩니다.</p>
         </section>
 
         <section className={`data-bar ${status.mode}`} aria-label="데이터 연결 상태">
@@ -494,6 +599,10 @@ export default function App() {
             <strong className="tabular">{ongoingNotices.length.toLocaleString()}</strong>
           </div>
           <div>
+            <span>접수 예정</span>
+            <strong className="tabular">{upcomingNotices.length.toLocaleString()}</strong>
+          </div>
+          <div>
             <span>7일 이내 마감</span>
             <strong className="tabular">{deadlineSoon.toLocaleString()}</strong>
           </div>
@@ -520,11 +629,11 @@ export default function App() {
               onSaveProfile={saveProfileAs}
               onSelectProfile={selectProfile}
               onDeleteProfile={deleteProfile}
+              onOpenStep={() => setStepOpen(true)}
             />
             <section className="filter-panel">
               <div className="section-heading">
                 <div>
-                  <p className="eyebrow">MATCHING FILTER</p>
                   <h2>내 조건으로 공고 찾기</h2>
                 </div>
                 <span className="tabular">{visibleCount.toLocaleString()}건 매칭</span>
@@ -546,7 +655,9 @@ export default function App() {
                   모집 상태
                   <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
                     {statusOptions.map((item) => (
-                      <option key={item}>{item}</option>
+                      <option key={item.value} value={item.value}>
+                        {item.label}
+                      </option>
                     ))}
                   </select>
                 </label>
@@ -584,8 +695,33 @@ export default function App() {
                     ))}
                   </select>
                 </label>
+                <label>
+                  정렬
+                  <select value={sortMode} onChange={(event) => setSortMode(event.target.value)}>
+                    {sortOptions.map((item) => (
+                      <option key={item}>{item}</option>
+                    ))}
+                  </select>
+                </label>
               </div>
-              <p className="filter-hint">‘모집중’은 마감일이 남은 공고, ‘상시접수’는 예산 소진 시·선착순·상시 접수처럼 날짜가 아닌 문구로 접수하는 공고입니다. 업력 표기가 없는 공고는 자격을 배제할 수 없어 업력 필터를 골라도 ‘업력 미표기’로 함께 나옵니다.</p>
+              <label className="filter-toggle">
+                <input
+                  type="checkbox"
+                  checked={onlyEligibleActive}
+                  disabled={isProfileEmpty(profile)}
+                  onChange={(event) => setOnlyEligible(event.target.checked)}
+                />
+                <span>
+                  내 조건 지원 가능만 보기
+                  {onlyEligibleActive && <strong className="tabular"> {visibleCount.toLocaleString()}건</strong>}
+                  <em>
+                    {isProfileEmpty(profile)
+                      ? '위에서 내 조건을 먼저 입력하면 켤 수 있습니다.'
+                      : '요건 미충족·공고문 확인 필요 공고를 숨기고, 명시된 기준을 모두 통과한 공고만 보여 줍니다.'}
+                  </em>
+                </span>
+              </label>
+              <p className="filter-hint">‘모집중’은 마감일이 남은 공고, ‘접수 예정’은 아직 접수가 시작되지 않은 공고, ‘상시접수’는 예산 소진 시·선착순·상시 접수처럼 날짜가 아닌 문구로 접수하는 공고입니다. 업력 표기가 없는 공고는 자격을 배제할 수 없어 업력 필터를 골라도 ‘업력 미표기’로 함께 나옵니다.</p>
               <details className="guide-box">
                 <summary>신청 전 꼭 확인하세요 — 나이·거주지·재직 여부 함정</summary>
                 <TipList tips={ELIGIBILITY_TIPS} />
@@ -603,14 +739,33 @@ export default function App() {
 
             <section className="content-section">
               <div className="section-heading">
-                <h2>맞춤 지원사업</h2>
-                <p>모집중(마감 임박순) → 상시접수 → 마감(최근 마감순) 순서입니다.</p>
+                <div>
+                  <h2>맞춤 지원사업</h2>
+                  <p>모집중(마감 임박순) → 접수 예정 → 상시접수 → 마감(최근 마감순) 순서입니다.</p>
+                </div>
+                <div className="list-tools no-print">
+                  <button className="outline-button" onClick={() => void copyNoticeList(allSorted, '맞춤 지원사업')} disabled={!allSorted.length}>
+                    목록 복사
+                  </button>
+                  <button className="outline-button" onClick={() => printTarget('notices')} disabled={!visibleCount}>
+                    인쇄·PDF
+                  </button>
+                </div>
               </div>
+              {copyFeedback && (
+                <p className="copy-feedback" role="status">
+                  {copyFeedback}
+                </p>
+              )}
               {schoolQuery && <div className="caution-wrap"><CautionBox {...YOUTH_SCHOOL_CAUTION} /></div>}
               {loading ? (
                 <p className="state">최신 지원사업 정보를 불러오는 중입니다.</p>
               ) : !visibleCount ? (
-                <p className="state">선택한 조건에 맞는 공고가 없습니다. 조건을 넓혀 다시 확인해 주세요.</p>
+                <p className="state">
+                  {onlyEligibleActive
+                    ? '내 조건으로 ‘지원 가능’ 판정을 받은 공고가 없습니다. ‘내 조건 지원 가능만 보기’를 끄거나 조건·지역을 넓혀 보세요.'
+                    : '선택한 조건에 맞는 공고가 없습니다. 조건을 넓혀 다시 확인해 주세요.'}
+                </p>
               ) : showSplit ? (
                 <>
                   <NoticeSection
@@ -656,11 +811,23 @@ export default function App() {
           </>
         )}
 
+        {tab === '연간 일정' && <RoadmapPanel onSearch={searchRoadmapItem} />}
+
+        {tab === '사업계획서 도우미' && (
+          <BizPlanPanel
+            notices={notices}
+            savedNotices={savedNotices}
+            profile={profile}
+            presetNotice={bizPlanNotice}
+            onPresetConsumed={() => setBizPlanNotice(null)}
+            onGoNotice={() => setTab('공고 찾기')}
+          />
+        )}
+
         {tab === '창업공간' && (
           <section className="content-section">
             <div className="section-heading">
               <div>
-                <p className="eyebrow">STARTUP SPACE</p>
                 <h2>창업공간 플랫폼 등록센터 찾기</h2>
               </div>
               <p>주소·공간 수·문의처를 비교해 보세요.</p>
@@ -722,11 +889,26 @@ export default function App() {
             <div>
               <div className="section-heading">
                 <div>
-                  <p className="eyebrow">MY APPLICATIONS</p>
                   <h2>북마크한 지원사업</h2>
                 </div>
                 <p>마감일 순으로 정렬됩니다. 이 브라우저에 저장됩니다.</p>
               </div>
+              <div className="list-tools no-print">
+                <button className="outline-button" onClick={() => void copyNoticeList(savedNotices, '북마크한 지원사업')} disabled={!savedNotices.length}>
+                  목록 복사
+                </button>
+                <button className="outline-button" onClick={() => exportIcs(savedNotices, 'youth-startup-bookmarks.ics')} disabled={!savedNotices.length}>
+                  마감일 캘린더(.ics)
+                </button>
+                <button className="outline-button" onClick={() => printTarget('page')}>
+                  인쇄·PDF
+                </button>
+              </div>
+              {copyFeedback && (
+                <p className="copy-feedback" role="status">
+                  {copyFeedback}
+                </p>
+              )}
               {bookmarks.length ? (
                 <div className="saved-list">
                   {bookmarks.map((bookmark) => {
@@ -760,7 +942,6 @@ export default function App() {
               )}
             </div>
             <aside className="task-panel">
-              <p className="eyebrow">PREPARATION</p>
               <h2>지원 준비 서류</h2>
               <p>체크한 항목은 이 기기에 저장됩니다.</p>
               <ul>
@@ -788,6 +969,14 @@ export default function App() {
             </aside>
           </section>
             <SettlementChecklist tasks={settlementTasks} onToggle={toggleSettlement} />
+            <div className="list-tools no-print checklist-tools">
+              <button className="outline-button" onClick={() => void copyNoticeList(savedNotices, '합격 준비 목록')} disabled={!savedNotices.length}>
+                준비 목록 복사
+              </button>
+              <button className="outline-button" onClick={() => printTarget('page')}>
+                체크리스트 인쇄·PDF
+              </button>
+            </div>
           </>
         )}
       </main>
@@ -799,8 +988,15 @@ export default function App() {
         </div>
       </footer>
 
-      <NoticeModal notice={selected} eligibility={selected ? eligibilityById.get(selected.id) ?? null : null} onClose={() => setSelected(null)} />
+      <NoticeModal
+        notice={selected}
+        eligibility={selected ? eligibilityById.get(selected.id) ?? null : null}
+        onClose={() => setSelected(null)}
+        onIcs={(notice) => exportIcs([notice], `youth-startup-${notice.noticeId}.ics`)}
+        onPlan={openBizPlan}
+      />
       <SpaceModal space={selectedSpace} onClose={() => setSelectedSpace(null)} />
+      <StepDiagnosis open={stepOpen} profile={profile} onClose={() => setStepOpen(false)} onApply={applyDiagnosis} />
       <SettingsModal open={settingsOpen} current={normalizeProxyUrl(getProxyUrl())} envUrl={envProxyUrl()} onClose={() => setSettingsOpen(false)} onApply={applyProxy} onDisable={disableProxy} />
     </div>
   )

@@ -13,7 +13,6 @@ export function WbizPanel({ region }: Props) {
     <section className="wbiz-panel" aria-label="여성기업종합지원센터 WBIZ 안내">
       <div className="wbiz-head">
         <div>
-          <p className="eyebrow">WBIZ</p>
           <h3>여성기업종합지원센터(WBIZ) 지역센터</h3>
           <p className="wbiz-note">{WBIZ_NOTE}</p>
         </div>

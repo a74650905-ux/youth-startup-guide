@@ -36,7 +36,7 @@ await build({
 // 라이브러리 단위 검증용 번들 (분할 재시도·지원 성격 분류·날짜 계산)
 const libPath = path.join(root, '.cache', 'lib-bundle.mjs')
 await build({
-  stdin: { contents: "export * from './src/lib/models'\nexport * from './src/lib/api'\nexport * from './src/lib/profile'", resolveDir: root, loader: 'ts' },
+  stdin: { contents: "export * from './src/lib/models'\nexport * from './src/lib/api'\nexport * from './src/lib/profile'\nexport * from './src/lib/ics'\nexport * from './src/lib/roadmap'\nexport * from './src/lib/bizplan'", resolveDir: root, loader: 'ts' },
   bundle: true,
   format: 'esm',
   platform: 'node',
@@ -656,6 +656,150 @@ if (!key) {
   check('실시간: 창업공간 카드 실제 센터명', Boolean(firstSpace), firstSpace || '')
   dom.window.close()
 }
+
+/* ── 1-11단계: 4차 개편 — 접수 예정·지원 규모·제외 대상·첨부·.ics·로드맵·사업계획서 ── */
+{
+  const lib = await import(pathToFileURL(libPath).href)
+  const today = lib.todayISO()
+  const plus = (days) => {
+    const [year, month, day] = today.split('-').map(Number)
+    return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10)
+  }
+
+  /* 접수 시작일 판정 */
+  const upcoming = lib.resolveStatus({ period: `${plus(5)} ~ ${plus(30)}` })
+  check('접수 예정: 시작 전 공고는 “접수 예정”과 D-n 으로 판정', upcoming.status === '접수예정' && upcoming.statusNote === '접수 시작 D-5', `${upcoming.status} / ${upcoming.statusNote}`)
+  const opened = lib.resolveStatus({ period: `${plus(-5)} ~ ${plus(10)}` })
+  check('접수 예정: 이미 시작된 공고는 “모집중” 유지', opened.status === '모집중', opened.status)
+  const kUpcoming = lib.mapKstartup({ pbanc_sn: 'U1', biz_pbanc_nm: '접수 예정 공고', pbanc_rcpt_bgng_dt: plus(9).replace(/-/g, ''), pbanc_rcpt_end_dt: plus(40).replace(/-/g, '') })
+  check('접수 예정: K-Startup 시작일이 상태에 반영', kUpcoming.status === '접수예정' && kUpcoming.startDate === plus(9), `${kUpcoming.status} / ${kUpcoming.startDate}`)
+
+  /* 지원 규모·자부담·상환 */
+  const funding = lib.parseFunding('개소당 3억원 이내(지원 50%), 자부담 30%')
+  check('지원 규모: 금액·지원 비율·자부담 파싱', funding.amount.includes('3억원') && funding.ratio.includes('50%') && funding.selfPay.includes('30%'), funding.label)
+  const loanFunding = lib.mapBusiness({ pblancNm: '소상공인 정책자금 융자', bsnsSumryCn: '업체당 최대 5,000만원 융자 지원' })
+  check('지원 규모: 융자 공고는 “상환 필요” 표시', loanFunding.funding.loan === true && loanFunding.funding.amount.includes('5,000만원'), `${loanFunding.funding.label} / loan=${loanFunding.funding.loan}`)
+  const ageTrap = lib.parseFunding('18세 이상 ~ 50세 미만 청년농업인 지원, 지원금 200만원')
+  check('지원 규모: 나이·연수 문구를 금액으로 오인하지 않음', ageTrap.amount.includes('200만원'), ageTrap.amount)
+
+  /* 선착순·제외 대상·첨부 */
+  const firstCome = lib.mapKstartup({ pbanc_sn: 'F1', biz_pbanc_nm: '선착순 상담회', pbanc_ctnt: '제출완료 기준 선착순 모집', eval_method: '제출완료 기준 선착순 모집' })
+  check('선착순: eval_method 의 선착순을 배지로 판정', firstCome.firstCome === true, `firstCome=${firstCome.firstCome}`)
+  const excluded = lib.mapKstartup({ pbanc_sn: 'E1', biz_pbanc_nm: '제외 대상 공고', aply_excl_trgt_ctnt: '채무불이행자, 세금 체납자 제외' })
+  check('제외 대상: aply_excl_trgt_ctnt 를 그대로 노출', excluded.exclusion.includes('채무불이행자'), excluded.exclusion)
+  const dup = lib.mapKstartup({ pbanc_sn: 'D1', biz_pbanc_nm: '중복 제한 공고', aply_excl_trgt_ctnt: '2026년 중앙정부 창업사업화 지원사업 수행 중인 자는 신청 불가' })
+  check('중복 수행: 제한 문구를 감지', dup.dupRestricted === true, `dupRestricted=${dup.dupRestricted}`)
+  const attachments = lib.mapBusiness({ pblancNm: '첨부 공고', printFileNm: '공고문.hwpx', fileNm: '신청서.hwpx@사업계획서.hwp' })
+  check('첨부: fileNm·printFileNm 을 목록으로', attachments.attachments.length === 3 && attachments.attachments.some((name) => name.endsWith('.hwp')), attachments.attachments.join(' / '))
+
+  /* .ics */
+  const ics = lib.buildIcs([attachments], today)
+  const events = (ics.match(/BEGIN:VEVENT/g) || []).length
+  check('.ics: VCALENDAR 형식(마감일 없는 공고는 일정 0건)', ics.startsWith('BEGIN:VCALENDAR') && ics.trim().endsWith('END:VCALENDAR') && events === 0, `events=${events}`)
+  const withDeadline = lib.mapKstartup({ pbanc_sn: 'I1', biz_pbanc_nm: '마감 있는 공고', pbanc_rcpt_bgng_dt: plus(-2).replace(/-/g, ''), pbanc_rcpt_end_dt: plus(12).replace(/-/g, '') })
+  const ics2 = lib.buildIcs([withDeadline], today)
+  check('.ics: 마감 3일 전 리마인더와 마감일 두 일정', (ics2.match(/BEGIN:VEVENT/g) || []).length === 2 && ics2.includes(`DTSTART;VALUE=DATE:${plus(9).replace(/-/g, '')}`) && ics2.includes(`DTSTART;VALUE=DATE:${plus(12).replace(/-/g, '')}`), `${(ics2.match(/BEGIN:VEVENT/g) || []).length}건`)
+  check('.ics: 제목·설명이 이스케이프됨', ics2.includes('SUMMARY:[마감] 마감 있는 공고') && ics2.includes('DESCRIPTION:'), '기본 필드 확인')
+
+  /* 사업계획서 프롬프트 */
+  const plan = { ...lib.EMPTY_PLAN, item: '채용공고 알림 서비스', industry: 'SaaS', keywords: 'B2B,구독' }
+  const promptProfile = { birthDate: '2003-06-23', ageYears: '', baseDate: '', sido: '경기', sigungu: '양주시', business: '예비창업', openDate: '', employment: '미취업', selectedProgram: '없음' }
+  const prompt = lib.buildPrompt(plan, { profile: promptProfile, notice: withDeadline })
+  check('사업계획서: 프롬프트에 공고·내 조건·PSST 요구 포함', ['마감 있는 공고', '경기 양주시', 'PSST', '문제인식', '팀구성'].every((word) => prompt.includes(word)), `${prompt.length}자`)
+  check('사업계획서: 프롬프트에 수치 창작 금지 조건 포함', prompt.includes('확인되지 않은 수치') && prompt.includes('[확인 필요'), '조건 문구 확인')
+  const skeleton = lib.buildSkeleton('problem', plan, { profile: promptProfile, notice: withDeadline })
+  check('사업계획서: 기본 뼈대에 지역·아이템이 반영', skeleton.includes('경기 양주시') && skeleton.includes('채용공고 알림 서비스'), skeleton.slice(0, 60))
+  const planText = lib.buildPlanText(plan, { profile: promptProfile, notice: withDeadline })
+  check('사업계획서: 복사용 텍스트에 4개 섹션', ['문제인식', '실현가능성', '성장전략', '팀구성'].every((word) => planText.includes(word)), `${planText.length}자`)
+  check('로드맵: 연간 일정 10건 이상·지금 시기 판정 함수', lib.ROADMAP.length >= 10 && typeof lib.isCurrentSeason === 'function', `${lib.ROADMAP.length}건`)
+
+  /* 화면 확인: 새 탭·스텝 진단·지원 가능만 보기 */
+  const dom = buildDom({})
+  await waitFor(() => ready(dom), 20000)
+  await sleep(600)
+  const { window } = dom
+  const doc = window.document
+  const navTo = (label) => {
+    const button = [...doc.querySelectorAll('.nav-button')].find((node) => node.textContent.includes(label))
+    button?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    return Boolean(button)
+  }
+  const kpi = (label) => {
+    const item = [...doc.querySelectorAll('.kpis div')].find((node) => node.querySelector('span')?.textContent.trim() === label)
+    return item?.querySelector('strong')?.textContent.trim() || ''
+  }
+
+  check('화면: 헤더에 5개 탭(공고·일정·사업계획서·공간·체크리스트)', doc.querySelectorAll('.nav-button').length === 5, [...doc.querySelectorAll('.nav-button')].map((node) => node.textContent.trim()).join(' / '))
+  check('화면: 제목 위 eyebrow 문구 없음', doc.querySelectorAll('.eyebrow').length === 0, String(doc.querySelectorAll('.eyebrow').length))
+  check('화면: KPI 에 “접수 예정” 표시', kpi('접수 예정') !== '', `${kpi('모집중 공고')} / ${kpi('접수 예정')}`)
+  const upcomingCards = [...doc.querySelectorAll('.notice-card')].filter((card) => card.querySelector('.recruitment-status')?.textContent.trim() === '접수 예정')
+  const upcomingLabels = upcomingCards.map((card) => card.querySelector('.deadline')?.textContent.trim() || '')
+  check('화면: 접수 예정 카드가 D-n 으로 표시(있을 때)', upcomingCards.length === 0 || upcomingLabels.every((label) => /^D-\d+$/.test(label)), `${upcomingCards.length}장 ${upcomingLabels.slice(0, 3).join(', ')}`)
+  const fundingLabels = cardBadges(doc, '.notice-funding')
+  check('화면: 카드에 지원 규모 줄 표시', fundingLabels.length > 0, fundingLabels.slice(0, 2).join(' | '))
+
+  navTo('연간 일정')
+  await sleep(400)
+  check('로드맵 탭: 월별 일정 카드 렌더', doc.querySelectorAll('.roadmap-item').length >= 10, `${doc.querySelectorAll('.roadmap-item').length}건`)
+  check('로드맵 탭: 지금 시기 강조', doc.querySelectorAll('.roadmap-item.current').length >= 1, `${doc.querySelectorAll('.roadmap-item.current').length}건`)
+
+  navTo('사업계획서')
+  await sleep(400)
+  check('사업계획서 탭: PSST 4개 섹션', doc.querySelectorAll('.psst-card').length === 4, `${doc.querySelectorAll('.psst-card').length}개`)
+  check('사업계획서 탭: AI 프롬프트 미리보기', (doc.querySelector('.bizplan-prompt')?.value || '').includes('PSST'), (doc.querySelector('.bizplan-prompt')?.value || '').slice(0, 40))
+  check('사업계획서 탭: 복사·인쇄 버튼', [...doc.querySelectorAll('.bizplan-footer-actions button')].map((node) => node.textContent.trim()).join(' / ').includes('AI 프롬프트 복사'))
+  setInput(window, '.bizplan-item', '채용공고 알림 서비스')
+  await sleep(500)
+  check('사업계획서 탭: 아이템을 넣으면 프롬프트에 반영', (doc.querySelector('.bizplan-prompt')?.value || '').includes('채용공고 알림 서비스'))
+  const planShape = JSON.parse(window.localStorage.getItem('ysa.bizplan.v1') || '{}')
+  check('사업계획서 탭: 초안이 localStorage 에 자동 저장', planShape.item === '채용공고 알림 서비스', planShape.item || '')
+
+  navTo('공고 찾기')
+  await sleep(400)
+  const stepButton = [...doc.querySelectorAll('.profile-actions button, .profile-book-form button')].find((node) => node.textContent.includes('스텝형'))
+  stepButton?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  await sleep(400)
+  check('스텝 진단: 모달과 1/5 진행 표시', Boolean(doc.querySelector('.step-modal')) && (doc.querySelector('.step-progress')?.textContent || '').includes('1 / 5'), doc.querySelector('.step-progress')?.textContent || '')
+  const stepNext = () => [...doc.querySelectorAll('.step-actions button')].find((node) => node.textContent.includes('다음'))
+  check('스텝 진단: 입력 전에는 “다음” 비활성', stepNext()?.disabled === true, String(stepNext()?.disabled))
+  const chooseStep = (selector, value) => {
+    const field = doc.querySelector(selector)
+    if (!field) return
+    const proto = field.tagName === 'SELECT' ? window.HTMLSelectElement.prototype : window.HTMLInputElement.prototype
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(field, value)
+    field.dispatchEvent(new window.Event('change', { bubbles: true }))
+    field.dispatchEvent(new window.Event('input', { bubbles: true }))
+  }
+  chooseStep('.step-birth', '2003-06-23')
+  await sleep(300)
+  stepNext()?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  await sleep(300)
+  check('스텝 진단: 다음 단계로 이동(2/5 지역)', (doc.querySelector('.step-progress')?.textContent || '').includes('2 / 5'), doc.querySelector('.step-progress')?.textContent || '')
+  chooseStep('.step-sido', '경기')
+  await sleep(300)
+  stepNext()?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  await sleep(300)
+  chooseStep('.step-business', '예비창업')
+  await sleep(300)
+  stepNext()?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  await sleep(300)
+  chooseStep('.step-employment', '미취업')
+  await sleep(300)
+  stepNext()?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  await sleep(300)
+  check('스텝 진단: 마지막 단계에서 조건 요약', (doc.querySelector('.step-summary')?.textContent || '').includes('경기'), doc.querySelector('.step-summary')?.textContent?.slice(0, 50) || '')
+  const applyStep = [...doc.querySelectorAll('.step-actions button')].find((node) => node.textContent.includes('진단 적용'))
+  applyStep?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  await sleep(700)
+  const applied = JSON.parse(window.localStorage.getItem('ysa.profile.v1') || '{}')
+  check('스텝 진단: 적용하면 조건이 저장됨', applied.birthDate === '2003-06-23' && applied.sido === '경기' && applied.business === '예비창업', JSON.stringify(applied).slice(0, 80))
+  const eligibleToggle = doc.querySelector('.filter-toggle input')
+  check('지원 가능만 보기: 스텝 진단 뒤 자동으로 켜짐', eligibleToggle?.checked === true, String(eligibleToggle?.checked))
+  const shownBadges = cardBadges(doc, '.notice-card .eligibility-badge')
+  check('지원 가능만 보기: 남은 카드는 모두 “지원 가능”', shownBadges.length === 0 || shownBadges.every((badge) => badge === '지원 가능'), `${shownBadges.length}장 ${[...new Set(shownBadges)].join(' · ')}`)
+  dom.window.close()
+}
+
 
 const failed = results.filter((result) => !result.ok)
 console.log(`\n${results.length - failed.length}/${results.length} 통과`)

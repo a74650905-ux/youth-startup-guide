@@ -1,4 +1,4 @@
-export type NoticeStatus = '모집중' | '상시접수' | '일정확인' | '마감'
+export type NoticeStatus = '모집중' | '접수예정' | '상시접수' | '일정확인' | '마감'
 export type SupportType = '사업화 자금' | '융자/대출' | '공간 입주' | '교육/멘토링' | '행사/네트워크' | '기타'
 export type StageKey = '예비창업' | '초기창업' | '도약기'
 
@@ -21,6 +21,8 @@ export type Notice = {
   preferred: string
   /** 종료일(YYYY-MM-DD). 문구형 접수는 빈 문자열 */
   deadline: string
+  /** 접수 시작일(YYYY-MM-DD). 시작일이 없으면 빈 문자열 */
+  startDate: string
   period: string
   /** 정규화한 모집 상태 */
   status: NoticeStatus
@@ -39,6 +41,31 @@ export type Notice = {
   contact: string
   applyMethod: string
   hashTags: string
+  /** 지원 규모·자부담·상환 여부 (지원금액 파싱 결과) */
+  funding: FundingInfo
+  /** 신청 제외 대상 원문 문구 */
+  exclusion: string
+  /** 선착순·예산 소진 접수 공고 */
+  firstCome: boolean
+  /** 중복 수행(다른 창업사업화 선정 이력) 제한 문구가 있는 공고 */
+  dupRestricted: boolean
+  /** 첨부 공고문 파일 이름 목록 */
+  attachments: string[]
+  /** 온라인 신청 바로가기 주소 */
+  applyUrl: string
+}
+
+export type FundingInfo = {
+  /** '최대 1억원' 처럼 사람이 읽는 지원 규모 (없으면 '') */
+  amount: string
+  /** '최대 50%' 지원 비율 (없으면 '') */
+  ratio: string
+  /** '자부담 30%' (없으면 '') */
+  selfPay: string
+  /** 상환(융자·대출) 필요 여부 */
+  loan: boolean
+  /** 카드에 한 줄로 보여 줄 요약 */
+  label: string
 }
 
 export type Space = {
@@ -204,6 +231,14 @@ export const deadlineFromPeriod = (period = ''): string => {
   return ''
 }
 
+/** 신청 기간 문자열에서 시작일(YYYY-MM-DD)을 뽑는다. 시작일이 없으면 ''. */
+export const startDateFromPeriod = (period = ''): string => {
+  const range = period.match(RANGE_PATTERN)
+  if (range) return `${range[1]}-${pad2(range[2])}-${pad2(range[3])}`
+  const dates = fullDates(period)
+  return dates.length > 1 ? dates[0] : ''
+}
+
 const ONGOING_WORDS = /상시|수시|연중|예산\s*소진|소진\s*시|선착순|모집\s*완료|모집\s*마감|마감\s*시|조기\s*마감|마감\s*까지/
 const VARY_WORDS = /(사업|차수|지원\s*분야|지원\s*내용|세부\s*사업|분야)별\s*상이|상이함/
 
@@ -241,23 +276,34 @@ export const daysUntil = (deadline: string, today = todayISO()): number => {
   return Math.round((Date.UTC(year, month - 1, day) - Date.UTC(ty, tm - 1, td)) / 86400000)
 }
 
-type StatusInput = { period?: string; endDate?: string; apiClosed?: boolean }
+type StatusInput = { period?: string; endDate?: string; startDate?: string; apiClosed?: boolean }
 
-/** 모집 상태 판정: API 마감 표시 → 날짜 → 문구형(상시접수) → 일정 확인 */
-export const resolveStatus = ({ period = '', endDate = '', apiClosed = false }: StatusInput): { status: NoticeStatus; statusNote: string; deadline: string } => {
+type StatusResult = { status: NoticeStatus; statusNote: string; deadline: string; startDate: string }
+
+/**
+ * 모집 상태 판정: API 마감 표시 → **접수 시작 전(접수 예정)** → 날짜 → 문구형(상시접수) → 일정 확인.
+ * 시작일을 함께 보지 않으면 12/20 접수 공고가 오늘 '모집중'으로 잘못 뜬다.
+ */
+export const resolveStatus = ({ period = '', endDate = '', startDate = '', apiClosed = false }: StatusInput): StatusResult => {
   const today = todayISO()
-  if (apiClosed) return { status: '마감', statusNote: '모집 마감', deadline: endDate }
   const deadline = endDate || deadlineFromPeriod(period)
+  const start = startDate || startDateFromPeriod(period)
+  if (apiClosed) return { status: '마감', statusNote: '모집 마감', deadline, startDate: start }
+  if (start && start > today) {
+    return { status: '접수예정', statusNote: `접수 시작 D-${daysUntil(start, today)}`, deadline, startDate: start }
+  }
   if (deadline) {
     const note = ONGOING_WORDS.test(period) && !/20\d{2}/.test(period) ? noteFromPeriod(period) : ''
-    return deadline >= today ? { status: '모집중', statusNote: note, deadline } : { status: '마감', statusNote: '기간 종료', deadline }
+    return deadline >= today
+      ? { status: '모집중', statusNote: note, deadline, startDate: start }
+      : { status: '마감', statusNote: '기간 종료', deadline, startDate: start }
   }
-  if (ONGOING_WORDS.test(period)) return { status: '상시접수', statusNote: noteFromPeriod(period), deadline: '' }
-  if (VARY_WORDS.test(period)) return { status: '일정확인', statusNote: noteFromPeriod(period), deadline: '' }
-  return { status: '일정확인', statusNote: period.trim() || '공고문 확인', deadline: '' }
+  if (ONGOING_WORDS.test(period)) return { status: '상시접수', statusNote: noteFromPeriod(period), deadline: '', startDate: start }
+  if (VARY_WORDS.test(period)) return { status: '일정확인', statusNote: noteFromPeriod(period), deadline: '', startDate: start }
+  return { status: '일정확인', statusNote: period.trim() || '공고문 확인', deadline: '', startDate: start }
 }
 
-export const statusRank: Record<NoticeStatus, number> = { 모집중: 0, 상시접수: 1, 일정확인: 2, 마감: 3 }
+export const statusRank: Record<NoticeStatus, number> = { 모집중: 0, 접수예정: 1, 상시접수: 2, 일정확인: 3, 마감: 4 }
 
 /** 모집중(마감 임박순) → 상시접수 → 일정확인 → 마감(최근 마감순) */
 export const compareNotices = (a: Notice, b: Notice) => {
@@ -268,7 +314,96 @@ export const compareNotices = (a: Notice, b: Notice) => {
     return a.title.localeCompare(b.title, 'ko')
   }
   if (a.status === '모집중' && a.deadline !== b.deadline) return a.deadline.localeCompare(b.deadline)
+  // 접수 예정은 '시작이 가까운 순'으로 보여 준다.
+  if (a.status === '접수예정') {
+    const left = a.startDate || '9999-12-31'
+    const right = b.startDate || '9999-12-31'
+    if (left !== right) return left.localeCompare(right)
+  }
   return a.title.localeCompare(b.title, 'ko')
+}
+
+/* ────────────────────────── 지원 규모·자부담·상환 ────────────────────────── */
+
+const EMPTY_FUNDING: FundingInfo = { amount: '', ratio: '', selfPay: '', loan: false, label: '' }
+
+const formatEok = (value: number) => {
+  const eok = Math.floor(value)
+  const man = Math.round((value - eok) * 10000)
+  if (eok && man) return `${eok}억 ${man.toLocaleString('ko-KR')}만원`
+  if (eok) return `${eok}억원`
+  return `${man.toLocaleString('ko-KR')}만원`
+}
+
+/**
+ * 지원 규모 문장에서 금액·지원 비율·자부담을 뽑는다.
+ * 예) "개소당 3억원 이내(50% 지원)" → amount '최대 3억원', ratio '최대 50%'
+ *     "자부담 30%" → selfPay '자부담 30%'
+ */
+export const parseFunding = (input = '', loan = false): FundingInfo => {
+  const text = stripHtml(input)
+  if (!text) return { ...EMPTY_FUNDING, loan }
+
+  let amount = ''
+  const amountPattern = /([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,4}(?:\.[0-9])?)\s*(억|천만|백만|만)\s*원?/g
+  let match: RegExpExecArray | null
+  while ((match = amountPattern.exec(text)) !== null) {
+    // 나이·비율 문장(18세 이상, 3년 미만)은 금액이 아니다.
+    const before = text.slice(Math.max(0, match.index - 14), match.index)
+    if (/세\s*(?:이상|미만|이하)?\s*$/.test(before) || /년\s*$/.test(before)) continue
+    const value = Number(match[1].replace(/,/g, ''))
+    if (!Number.isFinite(value) || value <= 0) continue
+    const unit = match[2]
+    const formatted = unit === '억' ? formatEok(value) : `${Math.round(value * (unit === '천만' ? 1000 : unit === '백만' ? 100 : 1)).toLocaleString('ko-KR')}만원`
+    amount = /최대|최고|한도/.test(before) ? `최대 ${formatted}` : formatted
+    break
+  }
+
+  let selfPay = ''
+  const selfPayMatch = /자부담[^\d%\n]{0,14}(\d{1,3})\s*%/.exec(text)
+  if (selfPayMatch) selfPay = `자부담 ${selfPayMatch[1]}%`
+
+  let ratio = ''
+  const ratioPattern = /(\d{1,3})\s*%\s*(?:이내|한도|까지)?/g
+  while ((match = ratioPattern.exec(text)) !== null) {
+    const before = text.slice(Math.max(0, match.index - 10), match.index)
+    if (/자부담/.test(before)) continue
+    const value = Number(match[1])
+    if (value <= 0 || value > 100) continue
+    ratio = /최대|최고|한도/.test(before) ? `최대 ${value}%` : `${value}%`
+    break
+  }
+
+  const label = [amount, ratio, selfPay].filter(Boolean).join(' · ')
+  return { amount, ratio, selfPay, loan, label }
+}
+
+/** 선착순·예산 소진 접수 공고인지 */
+export const detectFirstCome = (value = '') => /선착순|예산\s*소진|소진\s*시\s*(?:까지|마감)|조기\s*마감\s*될\s*수/.test(value)
+
+/** 다른 창업사업화 지원사업 선정 이력으로 신청이 제한되는 공고인지 */
+export const detectDupRestricted = (value = '') =>
+  /중복\s*(?:수행|지원|참여|수혜)\s*(?:제한|불가|금지)|창업사업화\s*지원사업[^。\n]{0,40}수행\s*중|이미\s*선정[^。\n]{0,20}(?:제외|신청\s*불가)|수행\s*중인\s*자[^。\n]{0,10}(?:제외|신청\s*불가)/.test(value)
+
+/** 본문에서 '신청 제외 대상' 문장을 찾아낸다(API에 제외 대상 필드가 없을 때). */
+const extractExclusion = (apiValue = '', body = ''): string => {
+  const direct = apiValue.replace(/^none$/i, '').trim()
+  if (direct) return direct.length > 320 ? `${direct.slice(0, 320)}…` : direct
+  const sentences = stripHtml(body).split(/(?<=[.。!?])\s+|\n+/)
+  const found = sentences.filter((sentence) => /제외\s*(?:대상|자|업종|사업)|지원\s*제외|신청할\s*수\s*없|참여\s*제한/.test(sentence))
+  if (!found.length) return ''
+  const joined = found.slice(0, 3).join(' ').trim()
+  return joined.length > 320 ? `${joined.slice(0, 320)}…` : joined
+}
+
+const ATTACHMENT_SPLIT = /[@;|\n]+/
+
+/** 기업마당 fileNm('@' 구분) · printFileNm 을 첨부 목록으로 만든다. */
+const parseAttachments = (printFileNm = '', fileNm = ''): string[] => {
+  const names = [printFileNm, ...String(fileNm).split(ATTACHMENT_SPLIT)]
+    .map((name) => name.replace(/^none$/i, '').trim())
+    .filter(Boolean)
+  return [...new Set(names)]
 }
 
 /* ────────────────────────── 분야·성격·업력 ────────────────────────── */
@@ -380,7 +515,9 @@ export const mapBusiness = (row: Record<string, string>): Notice => {
   const category = categoryFromText(`${hashTags} ${title} ${row.pblancNm || ''} ${row.trgetNm || ''} ${body.slice(0, 300)}`)
   const region = resolveRegion({ title, agency, hashTags })
   const target = row.trgetNm || '공고문에서 지원 대상을 확인해 주세요.'
-  const { status, statusNote, deadline } = resolveStatus({ period })
+  const { status, statusNote, deadline, startDate } = resolveStatus({ period })
+  const supportType = supportTypeFromText({ text: `${title} ${hashTags} ${row.trgetNm || ''} ${body.slice(0, 500)}`, title, category })
+  const funding = parseFunding(`${body} ${row.reqstMthPapersCn || ''}`, supportType === '융자/대출')
   return {
     id: `business-${row.pblancId || row.seq || title}`,
     source: '기업마당',
@@ -390,11 +527,12 @@ export const mapBusiness = (row: Record<string, string>): Notice => {
     regionTags: region.regionTags,
     nationwide: region.nationwide,
     category,
-    supportType: supportTypeFromText({ text: `${title} ${hashTags} ${row.trgetNm || ''} ${body.slice(0, 500)}`, title, category }),
+    supportType,
     target,
     benefit: summaryFromText(body),
     preferred: row.excInsttNm ? `수행기관: ${row.excInsttNm}` : '세부 공고문 확인',
     deadline,
+    startDate,
     period,
     status,
     statusNote,
@@ -409,6 +547,12 @@ export const mapBusiness = (row: Record<string, string>): Notice => {
     contact: row.refrncNm || '',
     applyMethod: stripHtml(row.reqstMthPapersCn || ''),
     hashTags,
+    funding,
+    exclusion: extractExclusion(row.aply_excl_trgt_ctnt || '', body),
+    firstCome: detectFirstCome(`${hashTags} ${period} ${body} ${row.reqstMthPapersCn || ''}`) && status !== '상시접수',
+    dupRestricted: detectDupRestricted(`${title} ${target} ${body}`),
+    attachments: parseAttachments(row.printFileNm, row.fileNm),
+    applyUrl: row.rceptEngnHmpgUrl || '',
   }
 }
 
@@ -425,6 +569,7 @@ const kDateToISO = (value = '') => {
 export const mapKstartup = (row: Record<string, string>): Notice => {
   const start = formatKDate(row.pbanc_rcpt_bgng_dt || '')
   const end = formatKDate(row.pbanc_rcpt_end_dt || '')
+  const startISO = kDateToISO(row.pbanc_rcpt_bgng_dt || '')
   const endISO = kDateToISO(row.pbanc_rcpt_end_dt || '')
   const body = stripHtml(row.pbanc_ctnt || '')
   const title = row.biz_pbanc_nm || row.intg_pbanc_biz_nm || '지원사업 공고'
@@ -436,7 +581,9 @@ export const mapKstartup = (row: Record<string, string>): Notice => {
   const region = resolveRegion({ title, agency, regionHint: row.supt_regin || '' })
   const target = row.aply_trgt_ctnt || row.aply_trgt || '지원 대상 정보 확인 필요'
   const apiClosed = row.rcrt_prgs_yn === 'N'
-  const { status, statusNote, deadline } = resolveStatus({ period: end || start, endDate: endISO, apiClosed })
+  const { status, statusNote, deadline, startDate } = resolveStatus({ period: end || start, endDate: endISO, startDate: startISO, apiClosed })
+  const supportType = supportTypeFromText({ text: `${row.supt_biz_clsfc || ''} ${title} ${target} ${body.slice(0, 500)}`, title, category })
+  const funding = parseFunding(`${row.support_ctnt || ''} ${body}`, supportType === '융자/대출')
   const enyyStages = stagesFromEnyy(row.biz_enyy || '')
   const stages = enyyStages.length ? enyyStages : stageFromText(`${target} ${row.biz_enyy || ''} ${title}`)
   return {
@@ -448,11 +595,12 @@ export const mapKstartup = (row: Record<string, string>): Notice => {
     regionTags: region.regionTags,
     nationwide: region.nationwide,
     category,
-    supportType: supportTypeFromText({ text: `${row.supt_biz_clsfc || ''} ${title} ${target} ${body.slice(0, 500)}`, title, category }),
+    supportType,
     target,
     benefit: summaryFromText(body),
     preferred: [row.biz_trgt_age, row.biz_enyy, row.prfn_matr].filter(Boolean).join(' · ') || '세부 공고문 확인',
     deadline,
+    startDate,
     period: start && end ? `${start} ~ ${end}` : end || start,
     status,
     statusNote,
@@ -467,6 +615,12 @@ export const mapKstartup = (row: Record<string, string>): Notice => {
     contact: row.prch_cnpl_no || '',
     applyMethod: methods,
     hashTags: '',
+    funding,
+    exclusion: extractExclusion(row.aply_excl_trgt_ctnt || '', body),
+    firstCome: detectFirstCome(`${row.eval_method || ''} ${row.support_ctnt || ''} ${body}`) && status !== '상시접수',
+    dupRestricted: detectDupRestricted(`${title} ${target} ${row.aply_excl_trgt_ctnt || ''} ${body}`),
+    attachments: parseAttachments(row.printFileNm, row.fileNm),
+    applyUrl: row.biz_aply_url || '',
   }
 }
 

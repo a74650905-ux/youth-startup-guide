@@ -1,4 +1,87 @@
 /* 이 파일만 수정하세요 — 사용자가 직접 요청한 색·글꼴 조정을 CSS 변수로 적습니다.
    선택자는 반드시 :root:root:root 를 쓰세요(템플릿 기본값보다 우선합니다).
-   예) :root:root:root { --color-primary: #16A34A; --color-primary-fg: #FFFFFF; }
-   디자인 템플릿을 바꾸면 이 파일은 초기화됩니다. */
+   디자인 템플릿을 바꾸면 이 파일은 초기화됩니다.
+
+   ── 적용 기준 ───────────────────────────────────────────────
+   표면 모드: Operate(앱·대시보드) — 노션 '🎨 AI 디자인 스킬 9선' §2.2 '대시보드·관리도구 / 모바일 웹앱' 레시피(4+1+6+7).
+   홀마크·테이스트의 랜딩 전용 규칙(80단어·히어로 1스크린)은 이 앱에 적용하지 않는다.
+   색은 OKLCH 한 세트, radius 는 12·16 두 단계(칩 제외), 모션은 120/220/420ms 한 세트,
+   이징은 cubic-bezier(0.23, 1, 0.32, 1) 하나만 쓴다. */
+:root:root:root {
+  /* ── 색: 단일 OKLCH 팔레트 (보라·라벤더 그라디언트 없음) ── */
+  --color-bg: oklch(99.3% 0.002 250);
+  --color-surface: oklch(97.9% 0.004 250);
+  --color-surface-2: oklch(95.8% 0.006 250);
+  --color-border: oklch(90.4% 0.008 250);
+  --color-border-strong: oklch(84% 0.012 250);
+  --color-text: oklch(23% 0.02 255);
+  --color-text-2: oklch(38% 0.02 255);
+  --color-muted: oklch(50% 0.018 255);
+  --color-primary: oklch(27% 0.02 255);
+  --color-primary-fg: oklch(99% 0.002 250);
+  --color-primary-strong: oklch(47% 0.14 255);
+  --color-primary-weak: oklch(95.8% 0.006 250);
+  --color-accent: oklch(47% 0.14 255);
+  --color-accent-fg: oklch(99% 0.002 250);
+  --color-success: oklch(48% 0.12 152);
+  --color-warning: oklch(52% 0.12 68);
+  --color-danger: oklch(50% 0.18 27);
+  --color-info: oklch(47% 0.14 255);
+  --chart-1: oklch(47% 0.14 255);
+  --chart-2: oklch(27% 0.02 255);
+  --chart-3: oklch(55% 0.11 220);
+  --chart-4: oklch(48% 0.12 152);
+  --chart-5: oklch(58% 0.13 75);
+  --focus-ring: oklch(47% 0.14 255);
+
+  /* ── 타이포: 본문 16 / 라벨 12 / 기능 11 하한 ── */
+  --font-sans: "Pretendard", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+  --font-display: "Pretendard", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+  --text-2xs: 11px;
+  --text-xs: 12px;
+  --text-sm: 14px;
+  --text-base: 16px;
+  --text-lg: 18px;
+  --text-xl: 22px;
+  --text-2xl: 28px;
+  --text-3xl: 34px;
+  --leading-body: 1.6;
+  --leading-tight: 1.28;
+  --heading-tracking: -0.01em;
+
+  /* ── 형태: radius 12/16 두 단계 + 칩 ── */
+  --radius-sm: 12px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+
+  /* ── 간격·터치: 4/8/12/16/24, 최소 44px(데스크톱 조밀 40px) ── */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 40px;
+  --space-8: 56px;
+  --control-h: 44px;
+  --control-h-dense: 40px;
+  --row-h: 44px;
+  --touch-gap: 8px;
+  --card-pad: 20px;
+  --container-max: 1120px;
+
+  /* ── 모션: 120(눌림·색) / 220(호버·메뉴) / 420(모달) ── */
+  --motion-fast: 120ms;
+  --motion-base: 220ms;
+  --motion-slow: 420ms;
+  --ease: cubic-bezier(0.23, 1, 0.32, 1);
+
+  /* 그림자는 모달·드로어에만(보더와 동시 사용 금지) */
+  --shadow-sm: 0 1px 2px oklch(23% 0.02 255 / 0.06);
+  --shadow-md: 0 18px 48px oklch(23% 0.02 255 / 0.16);
+  --glass-bg: oklch(99.3% 0.002 250);
+  --glass-border: oklch(90.4% 0.008 250);
+  --glass-blur: 0px;
+}

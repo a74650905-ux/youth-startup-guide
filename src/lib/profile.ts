@@ -11,10 +11,13 @@ import { Notice, NATIONWIDE_LABEL, REGIONS, todayISO } from './models'
 
 export type BusinessStatus = '' | '예비창업' | '기창업'
 export type EmploymentStatus = '' | '미취업' | '재직중'
+export type SelectionHistory = '' | '없음' | '있음'
 
 export type UserProfile = {
   /** 생년월일 YYYY-MM-DD */
   birthDate: string
+  /** 만 나이 직접 입력(생년월일을 모를 때). 숫자 문자열 */
+  ageYears: string
   /** 기준일 YYYY-MM-DD (비우면 오늘) */
   baseDate: string
   sido: string
@@ -23,20 +26,32 @@ export type UserProfile = {
   /** 개업일 YYYY-MM-DD (기창업일 때) */
   openDate: string
   employment: EmploymentStatus
+  /** 올해 중앙정부·공공기관 창업사업화 지원사업 선정 이력 */
+  selectedProgram: SelectionHistory
 }
 
 export const EMPTY_PROFILE: UserProfile = {
   birthDate: '',
+  ageYears: '',
   baseDate: '',
   sido: '',
   sigungu: '',
   business: '',
   openDate: '',
   employment: '',
+  selectedProgram: '',
 }
 
 export const isProfileEmpty = (profile: UserProfile) =>
-  !profile.birthDate && !profile.baseDate && !profile.sido && !profile.sigungu && !profile.business && !profile.openDate && !profile.employment
+  !profile.birthDate &&
+  !profile.ageYears &&
+  !profile.baseDate &&
+  !profile.sido &&
+  !profile.sigungu &&
+  !profile.business &&
+  !profile.openDate &&
+  !profile.employment &&
+  !profile.selectedProgram
 
 /* ────────────────────────── 날짜·나이 계산 ────────────────────────── */
 
@@ -263,7 +278,8 @@ export const readPreStartupOnly = (text: string): PreStartupOnlyRead => {
 
 export type EligibilityLevel = '지원 가능' | '요건 미충족' | '공고문 확인 필요'
 export type CheckLevel = 'ok' | 'fail' | 'none' | 'unknown'
-export type EligibilityCheck = { key: '연령' | '지역' | '재직' | '업력'; level: CheckLevel; text: string }
+export type CheckKey = '연령' | '지역' | '재직' | '업력' | '중복'
+export type EligibilityCheck = { key: CheckKey; level: CheckLevel; text: string }
 export type EligibilityResult = {
   level: EligibilityLevel
   checks: EligibilityCheck[]
@@ -279,13 +295,16 @@ export const judgeEligibility = (notice: Notice, profile: UserProfile): Eligibil
   const text = noticeText(notice)
   const baseISO = resolveBaseDate(profile.baseDate)
   const age = profile.birthDate ? calcAge(profile.birthDate, baseISO) : null
+  const manualAge = Number.parseInt(profile.ageYears, 10)
+  const years = age ? age.years : Number.isFinite(manualAge) && manualAge > 0 && manualAge < 120 ? manualAge : null
+  const ageLabel = age ? formatAge(age) : years !== null ? `만 ${years}세(직접 입력)` : ''
   const businessAge = profile.openDate ? calcBusinessAge(profile.openDate, baseISO) : null
   const checks: EligibilityCheck[] = []
 
   /* 1) 연령 */
-  if (!profile.birthDate) {
-    checks.push({ key: '연령', level: 'unknown', text: '생년월일을 입력하면 나이 기준을 비교합니다.' })
-  } else if (!age) {
+  if (!profile.birthDate && years === null) {
+    checks.push({ key: '연령', level: 'unknown', text: '생년월일 또는 만 나이를 입력하면 나이 기준을 비교합니다.' })
+  } else if (!age && years === null) {
     checks.push({ key: '연령', level: 'unknown', text: '생년월일 형식을 확인해 주세요. (YYYY-MM-DD)' })
   } else {
     const structured = `${notice.title} ${notice.target} ${notice.preferred}`
@@ -297,12 +316,12 @@ export const judgeEligibility = (notice: Notice, profile: UserProfile): Eligibil
       checks.push({ key: '연령', level: 'unknown', text: `공고문에 나이 기준이 여러 구간으로 표기되어 있습니다(${bounds.ambiguous}). 내 연령이 어느 구간인지 기준일·대상 구분을 공고문에서 확인하세요.` })
     } else if (bounds.min === null && bounds.max === null) {
       checks.push({ key: '연령', level: 'none', text: '공고 데이터에 나이 기준이 표기되지 않았습니다.' })
-    } else if ((bounds.max !== null && age.years > bounds.max) || (bounds.min !== null && age.years < bounds.min)) {
+    } else if (years !== null && ((bounds.max !== null && years > bounds.max) || (bounds.min !== null && years < bounds.min))) {
       const rangeText = [bounds.min !== null ? `만 ${bounds.min}세 이상` : '', bounds.max !== null ? `만 ${bounds.max}세 이하` : ''].filter(Boolean).join(' · ')
-      checks.push({ key: '연령', level: 'fail', text: `공고 기준은 ${rangeText}인데 ${formatAge(age)}(${baseISO} 기준)입니다.` })
+      checks.push({ key: '연령', level: 'fail', text: `공고 기준은 ${rangeText}인데 ${ageLabel}(${baseISO} 기준)입니다.` })
     } else {
       const rangeText = [bounds.min !== null ? `만 ${bounds.min}세 이상` : '', bounds.max !== null ? `만 ${bounds.max}세 이하` : ''].filter(Boolean).join(' · ')
-      checks.push({ key: '연령', level: 'ok', text: `공고 기준 ${rangeText}에 ${formatAge(age)}로 해당합니다.` })
+      checks.push({ key: '연령', level: 'ok', text: `공고 기준 ${rangeText}에 ${ageLabel}로 해당합니다.` })
     }
   }
 
@@ -389,6 +408,23 @@ export const judgeEligibility = (notice: Notice, profile: UserProfile): Eligibil
     } else {
       checks.push({ key: '업력', level: 'none', text: '공고 데이터에 업력 기준이 표기되지 않았습니다.' })
     }
+  }
+
+  /* 5) 올해 창업사업화 선정 이력 → 중복 수행 제한 */
+  if (profile.selectedProgram === '있음') {
+    checks.push(
+      notice.dupRestricted
+        ? {
+            key: '중복',
+            level: 'fail',
+            text: '올해 중앙정부·공공기관 창업사업화 사업에 선정된 이력이 있어 이 공고는 중복 수행 제한에 해당할 수 있습니다. 신청 제외 대상을 공고문에서 확인하세요.',
+          }
+        : {
+            key: '중복',
+            level: 'none',
+            text: '공고 데이터에 중복 수행 제한 문구가 확인되지 않았습니다. 다만 선정 이력은 기관이 최종 확인하므로 공고문의 제외 대상을 확인하세요.',
+          },
+    )
   }
 
   const failed = checks.filter((check) => check.level === 'fail')
