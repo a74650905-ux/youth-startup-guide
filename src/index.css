@@ -493,3 +493,10 @@ select, input[type="search"], .profile-grid input, .profile-book-form input { mi
 .wbiz-panel .wbiz-centers { margin-top: var(--space-3); }
 /* 인쇄 전용 블록은 화면에서 숨긴다 */
 .psst-print { display: none; }
+
+/* 터치 타깃 하한: 모든 버튼 최소 40px(데스크톱 조밀) · 아이콘 버튼 44px */
+button { min-height: var(--control-h-dense); }
+.icon-button { min-height: var(--control-h); }
+.profile-chip { min-height: var(--control-h-dense); }
+.profile-chip-button, .profile-chip-remove { min-height: calc(var(--control-h-dense) - 2px); }
+.data-bar-actions .outline-button { min-height: var(--control-h-dense); }
